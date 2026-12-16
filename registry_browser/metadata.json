@@ -1,22 +1,45 @@
 {
   "name": "registry_browser",
   "display_name": "Program Registry",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "type": "ui_qml",
+  "interface": "universal",
   "category": "developer",
-  "description": "The LEZ Program Registry as one list of apps and programs: filter it, check an app against its LNS name, repository and release files, see who deployed a program and whether it still runs the registered code; add an app or program in one approval; update or freeze your own entries",
+  "description": "The LEZ Program Registry as one list of apps and programs: filter it, check an app against its LNS name, repository and release files, see who deployed a program and whether it still runs the registered code; install listed apps in Basecamp; add an app or program in one approval; update or freeze your own entries",
+  "main": "registry_browser_plugin",
+  "backend": "module",
   "view": "qml/Main.qml",
   "icon": "src/icons/icon.png",
   "dependencies": [
     {
       "name": "program_registry",
-      "version": ">=0.5.1"
+      "version": ">=0.5.2"
     }
   ],
+  "interface_dependencies": [
+    {
+      "name": "intents",
+      "file": "contracts/intents.lidl",
+      "input": "logos-intents-module"
+    }
+  ],
+  "uses": [
+    { "intent": "apps.install", "cardinality": "single" },
+    { "intent": "basecamp.repositories.manage", "cardinality": "single" },
+    { "intent": "basecamp.packages.open", "cardinality": "single" },
+    { "intent": "basecamp.apps.launch", "cardinality": "single" }
+  ],
+  "codegen": {
+    "rep": "src/registry_browser.rep",
+    "backend_class": "RegistryBrowserBackend",
+    "backend_header": "RegistryBrowserBackend.h"
+  },
   "nix": {
     "packages": {
       "build": [],
-      "runtime": []
+      "runtime": [
+        "qt6.qtdeclarative"
+      ]
     },
     "external_libraries": [],
     "cmake": {
@@ -25,10 +48,5 @@
       "extra_include_dirs": [],
       "extra_link_libraries": []
     }
-  },
-  "uses": [
-    {
-      "intent": "basecamp.apps.launch"
-    }
-  ]
+  }
 }

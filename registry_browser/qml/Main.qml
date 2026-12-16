@@ -38,8 +38,32 @@ Item {
     property bool loading: false
     property string problem: ""        // why the list could not be read
     property var selected: null        // the listed row open on the right
-    // A notice belongs to the entry it was said on (a "Copied:" under Source): another entry clears it.
-    onSelectedChanged: if (noticeWhere !== "top") notice = ""
+    property string selectedAddr: ""
+    // A notice and any install state belong to the entry they were raised on: another entry clears them.
+    // Refreshing the same entry's verdict keeps in-flight install/nav state intact.
+    onSelectedChanged: {
+        var nextAddr = selected ? selected.address : ""
+        if (nextAddr !== selectedAddr) {
+            selectedAddr = nextAddr
+            if (noticeWhere !== "top") notice = ""
+            installGen++
+            installBusy = false
+            installResult = null
+            navBusy = ""
+            navNotice = null
+        }
+    }
+    // Intent bridge through our own backend (`registry_browser_backend` -> `intents_module`).
+    readonly property string moduleName: "registry_browser"
+    property var backend: typeof logos !== "undefined" && !!logos && typeof logos.module === "function" ? logos.module(moduleName) : null
+    readonly property string hostPlatform: config && config.platform ? String(config.platform) : (Qt.platform.os === "osx" ? "darwin-arm64" : "")
+    property int intentSeq: 0
+    property var pendingIntents: ({})
+    property int installGen: 0
+    property bool installBusy: false
+    property var installResult: null   // null, {state: "opening"}, or Logic.installOutcome(...)
+    property string navBusy: ""        // "", "repos", or "packages"
+    property var navNotice: null       // null or {tone, text}
     property var claim: null           // check_app for it: the live three-check verdict (module-fetched)
     property bool claimBusy: false
     property string claimLgx: ""       // a downloaded .lgx to check its release files against
@@ -79,7 +103,7 @@ Item {
     Timer { id: armTimer; interval: 1500; onTriggered: root.armed = true }
     property string notice: ""
     // Where the notice shows: next to the control that caused it ("top", "list", "detail",
-    // "detail-check", "detail-author", "add-module", "add-name", "add-preview", "add-sheet").
+    // "detail-check", "detail-install", "detail-author", "add-module", "add-name", "add-preview", "add-sheet").
     property string noticeWhere: "top"
     function say(text, where) { notice = text; noticeWhere = where || "top" }
     function unsay(where) { if (noticeWhere === where) notice = "" }
@@ -376,14 +400,98 @@ Item {
         clipboard.copy()
         say("Copied: " + Logic.clean(text), where)
     }
+    function nextIntentId() {
+        intentSeq++
+        return "r" + intentSeq
+    }
+    function handleIntentFinished(requestId, ok, data, error) {
+        var cb = pendingIntents[requestId]
+        if (!cb) return
+        delete pendingIntents[requestId]
+        cb({ ok: !!ok, data: data || {}, error: String(error || "") })
+    }
+    Connections {
+        target: root.backend
+        ignoreUnknownSignals: true
+        function onIntentFinished(requestId, ok, data, error) {
+            root.handleIntentFinished(requestId, ok, data, error)
+        }
+    }
+    /// Asks App Manager to show an app via `registry_browser_backend` -> `intents_module`.
+    /// Fires immediately inside the click handler (Basecamp's 2-second click window).
+    function requestInstall(target) {
+        if (!target || target.mismatch || installBusy || !selected) return
+        installGen++
+        var gen = installGen
+        var addr = selected.address
+        installBusy = true
+        installResult = { state: "opening" }
+        navNotice = null
+        unsay("detail-install")
+        var done = function(res) {
+            if (gen !== root.installGen || !root.selected || root.selected.address !== addr) return
+            root.installBusy = false
+            root.installResult = Logic.installOutcome(res, target)
+        }
+        if (!root.backend || typeof root.backend.requestInstall !== "function") {
+            Qt.callLater(function() { done({ ok: false, data: {}, error: "no_bridge" }) })
+            return
+        }
+        var reqId = nextIntentId()
+        pendingIntents[reqId] = done
+        root.backend.requestInstall(reqId, target.module, target.repositoryUrl)
+    }
+    function openRepoSettings() {
+        if (navBusy !== "" || !selected) return
+        var gen = installGen
+        var addr = selected.address
+        navBusy = "repos"
+        navNotice = null
+        var done = function(res) {
+            if (gen !== root.installGen || !root.selected || root.selected.address !== addr) return
+            root.navBusy = ""
+            root.navNotice = Logic.manageReposOutcome(res)
+        }
+        if (!root.backend || typeof root.backend.manageRepositories !== "function") {
+            Qt.callLater(function() { done({ ok: false, data: {}, error: "no_bridge" }) })
+            return
+        }
+        var reqId = nextIntentId()
+        pendingIntents[reqId] = done
+        root.backend.manageRepositories(reqId)
+    }
+    function openPackageManager() {
+        if (navBusy !== "" || !selected) return
+        var gen = installGen
+        var addr = selected.address
+        navBusy = "packages"
+        navNotice = null
+        var done = function(res) {
+            if (gen !== root.installGen || !root.selected || root.selected.address !== addr) return
+            root.navBusy = ""
+            root.navNotice = Logic.openPackagesOutcome(res)
+        }
+        if (!root.backend || typeof root.backend.openPackages !== "function") {
+            Qt.callLater(function() { done({ ok: false, data: {}, error: "no_bridge" }) })
+            return
+        }
+        var reqId = nextIntentId()
+        pendingIntents[reqId] = done
+        root.backend.openPackages(reqId)
+    }
     function openNamesWallet() {
         // Its first start can take up to a minute: said at once, so the press isn't silent (0.3.3).
-        if (bridgeReady && logos.request) say("Opening the Names Wallet… (its first start can take up to a minute)", "add-name")
-        if (bridgeReady && logos.request) logos.request("basecamp.apps.launch", { app: "names_ui" }, function(r) {
-            if (!(r && r.ok === false)) { unsay("add-name"); return }
-            say("Basecamp didn't open the Names Wallet (" + Logic.clean(String(r.error || "refused")) + "). Open it from Basecamp's apps, register the name there, then press Check name again.", "add-name")
-        })
-        else say("Open the Names Wallet from Basecamp's apps, register the name there, then press Check name again.", "add-name")
+        if (root.backend && typeof root.backend.launchApp === "function") {
+            say("Opening the Names Wallet… (its first start can take up to a minute)", "add-name")
+            var reqId = nextIntentId()
+            pendingIntents[reqId] = function(r) {
+                if (!(r && r.ok === false)) { unsay("add-name"); return }
+                say("Basecamp didn't open the Names Wallet (" + Logic.clean(String(r.error || "refused")) + "). Open it from Basecamp's apps, register the name there, then press Check name again.", "add-name")
+            }
+            root.backend.launchApp(reqId, "names_ui")
+        } else {
+            say("Open the Names Wallet from Basecamp's apps, register the name there, then press Check name again.", "add-name")
+        }
     }
     /// Opens this app's own pages, or a public https address (what Logic.linkUrl accepts), in the
     /// browser; anything else is refused with a notice where the button is.
@@ -917,6 +1025,7 @@ Item {
                         // The live check when it has run, else the list's verdict.
                         readonly property var verdict: root.claim ? root.claim : u ? u.verdict : null
                         readonly property var trust: Logic.trustListing(u, verdict)
+                        readonly property var install: Logic.installTarget(u, verdict, root.hostPlatform)
 
                         Action { visible: root.narrow; label: "‹ Back to the list"; onPressed: root.back() }
 
@@ -1053,6 +1162,191 @@ Item {
                                     Action { label: "Copy lns://"; visible: !!(detail.u && detail.u.lnsName); onPressed: root.copyText("lns://" + detail.u.lnsName, "detail-check") }
                                 }
                                 NoticeText { at: "detail-check" }
+                            }
+                        }
+
+                        // Install in Basecamp: opens the app in App Manager via intents_module,
+                        // or shows the platform's .lgx files and Package Manager steps when no
+                        // repository is listed.
+                        Rectangle {
+                            id: installCard
+                            visible: !!detail.install
+                            Layout.fillWidth: true
+                            implicitHeight: installCol.implicitHeight + 16
+                            radius: 6; color: root.slate
+                            border.color: detail.install && detail.install.mismatch ? root.alarm : root.line
+                            ColumnLayout {
+                                id: installCol
+                                anchors.fill: parent; anchors.margins: 8; spacing: 6
+                                Text { textFormat: Text.PlainText
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: "Install in Basecamp"
+                                    color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold
+                                }
+                                Text { textFormat: Text.PlainText
+                                    visible: !!(detail.install && !detail.install.verified)
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: !detail.install ? ""
+                                        : detail.install.mismatch ? "Install disabled: the LNS name, repository and release files disagree."
+                                        : ((detail.u && detail.u.claimsInTrust) || detail.install.status === "held_in_trust") ? "Not verified by its developer yet (listed in trust). Check the repository before installing."
+                                        : "Not verified by an LNS name yet. Check the repository before installing."
+                                    color: !detail.install ? root.dim
+                                        : detail.install.mismatch ? root.alarm
+                                        : ((detail.u && detail.u.claimsInTrust) || detail.install.status === "held_in_trust") ? root.brass
+                                        : root.dim
+                                    font.family: root.sans; font.pixelSize: root.px(13)
+                                    font.weight: detail.install && detail.install.mismatch ? Font.DemiBold : Font.Normal
+                                }
+                                Text { textFormat: Text.PlainText
+                                    visible: !!(detail.install && detail.install.repositoryRejected)
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: "The listing's repository address is not a public https:// URL and was ignored."
+                                    color: root.brass; font.family: root.sans; font.pixelSize: root.px(12)
+                                }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Action {
+                                        label: root.installBusy ? "Opening App Manager…" : "Install in App Manager"
+                                        strong: !!(detail.install && !detail.install.mismatch)
+                                        enabledNow: !!(detail.install && !detail.install.mismatch) && !root.installBusy
+                                        onPressed: root.requestInstall(detail.install)
+                                    }
+                                }
+                                Text { textFormat: Text.PlainText
+                                    visible: !!(root.installResult && root.installResult.state === "opening")
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: "Opening App Manager…"
+                                    color: root.dim; font.family: root.sans; font.pixelSize: root.px(13)
+                                }
+                                ColumnLayout {
+                                    visible: !!(root.installResult && root.installResult.state !== "opening")
+                                    Layout.fillWidth: true
+                                    spacing: 5
+                                    Text { textFormat: Text.PlainText
+                                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        text: root.installResult && root.installResult.text ? root.installResult.text : ""
+                                        color: root.installResult && root.installResult.tone ? root.toneColor(root.installResult.tone) : root.dim
+                                        font.family: root.sans; font.pixelSize: root.px(13)
+                                        font.weight: root.installResult && (root.installResult.tone === "good" || root.installResult.tone === "bad") ? Font.DemiBold : Font.Normal
+                                    }
+                                    Text { textFormat: Text.PlainText
+                                        visible: !!(root.installResult && root.installResult.showRepoUrl && detail.install && detail.install.repositoryUrl)
+                                        Layout.fillWidth: true; wrapMode: Text.WrapAnywhere
+                                        text: detail.install && detail.install.repositoryUrl ? Logic.clean(detail.install.repositoryUrl) : ""
+                                        color: root.ink; font.family: root.mono; font.pixelSize: root.px(12)
+                                    }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Action {
+                                            visible: !!(root.installResult && root.installResult.showRepoUrl && detail.install && detail.install.repositoryUrl)
+                                            label: "Copy repository URL"
+                                            onPressed: root.copyText(detail.install.repositoryUrl, "detail-install")
+                                        }
+                                        Action {
+                                            visible: !!(root.installResult && root.installResult.showManageRepos)
+                                            label: root.navBusy === "repos" ? "Opening repository settings…" : "Open repository settings"
+                                            enabledNow: root.navBusy === ""
+                                            onPressed: root.openRepoSettings()
+                                        }
+                                        Action {
+                                            visible: !!(root.installResult && root.installResult.showPackageManager)
+                                            label: root.navBusy === "packages" ? "Opening Package Manager…" : "Open Package Manager"
+                                            enabledNow: root.navBusy === ""
+                                            onPressed: root.openPackageManager()
+                                        }
+                                        Action {
+                                            visible: !!(root.installResult && root.installResult.showReleasePage && detail.install && detail.install.releasePage)
+                                            label: "Open release page"
+                                            onPressed: root.openLink(detail.install.releasePage, "detail-install")
+                                        }
+                                        Action {
+                                            visible: !!(root.installResult && root.installResult.showReleasePage && detail.install && detail.install.releasePage)
+                                            label: "Copy release page"
+                                            onPressed: root.copyText(detail.install.releasePage, "detail-install")
+                                        }
+                                        Action {
+                                            visible: !!(root.installResult && root.installResult.canRetry)
+                                            label: "Try again"
+                                            enabledNow: !root.installBusy && !!(detail.install && !detail.install.mismatch)
+                                            onPressed: root.requestInstall(detail.install)
+                                        }
+                                    }
+                                }
+                                Text { textFormat: Text.PlainText
+                                    visible: !!root.navNotice
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: root.navNotice ? root.navNotice.text : ""
+                                    color: root.navNotice ? root.toneColor(root.navNotice.tone) : root.dim
+                                    font.family: root.sans; font.pixelSize: root.px(12)
+                                }
+                                ColumnLayout {
+                                    visible: !!(detail.install && detail.install.repositoryUrl === "" && detail.install.platformFiles.length > 0)
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 4
+                                    spacing: 4
+                                    Text { textFormat: Text.PlainText
+                                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        text: "Manual install (no repository listed)"
+                                        color: root.ink; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold
+                                    }
+                                    Text { textFormat: Text.PlainText
+                                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        text: root.hostPlatform !== "" ? "Package files for " + Logic.clean(root.hostPlatform) + ":" : "Release package files:"
+                                        color: root.dim; font.family: root.sans; font.pixelSize: root.px(12)
+                                    }
+                                    Repeater {
+                                        model: detail.install && detail.install.repositoryUrl === "" ? detail.install.platformFiles : []
+                                        ColumnLayout {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 2
+                                            Text { textFormat: Text.PlainText
+                                                Layout.fillWidth: true; wrapMode: Text.WrapAnywhere
+                                                text: modelData.file
+                                                color: root.ink; font.family: root.mono; font.pixelSize: root.px(12)
+                                            }
+                                            Text { textFormat: Text.PlainText
+                                                visible: modelData.sha256 !== ""
+                                                Layout.fillWidth: true; wrapMode: Text.WrapAnywhere
+                                                text: "sha256: " + modelData.sha256
+                                                color: root.dim; font.family: root.mono; font.pixelSize: root.px(11)
+                                            }
+                                            Flow {
+                                                visible: modelData.sha256 !== ""
+                                                Layout.fillWidth: true
+                                                spacing: 8
+                                                Action { label: "Copy sha256"; onPressed: root.copyText(modelData.sha256, "detail-install") }
+                                            }
+                                        }
+                                    }
+                                    Text { textFormat: Text.PlainText
+                                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        text: "1. Download the .lgx file(s) from the release page and check sha256.\n2. Open Package Manager → Install from file, core module first."
+                                        color: root.dim; font.family: root.sans; font.pixelSize: root.px(12)
+                                    }
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Action {
+                                            visible: !!(detail.install && detail.install.releasePage)
+                                            label: "Open release page"
+                                            onPressed: root.openLink(detail.install.releasePage, "detail-install")
+                                        }
+                                        Action {
+                                            visible: !!(detail.install && detail.install.releasePage)
+                                            label: "Copy release page"
+                                            onPressed: root.copyText(detail.install.releasePage, "detail-install")
+                                        }
+                                        Action {
+                                            label: root.navBusy === "packages" ? "Opening Package Manager…" : "Open Package Manager"
+                                            enabledNow: root.navBusy === ""
+                                            onPressed: root.openPackageManager()
+                                        }
+                                    }
+                                }
+                                NoticeText { at: "detail-install" }
                             }
                         }
                         // What the app's descriptor (lezreg-app/1 on Logos Storage) says.

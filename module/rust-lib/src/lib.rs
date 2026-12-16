@@ -924,6 +924,15 @@ fn limit_arg(limit: i64) -> usize {
     usize::try_from(limit.clamp(1, MAX_LIMIT)).unwrap_or(20)
 }
 
+fn host_platform() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "darwin-arm64",
+        ("linux", "x86_64") => "linux-amd64",
+        ("linux", "aarch64") => "linux-arm64",
+        _ => "",
+    }
+}
+
 impl ProgramRegistry {
     fn apply(&mut self, v: &Value) -> Result<(), String> {
         if let Some(s) = v.get("sequencer").and_then(Value::as_str) {
@@ -976,6 +985,7 @@ impl ProgramRegistry {
                "lns": self.lns.map(|l| l.to_base58()), "basecamp_data": self.basecamp_data.as_ref().map(|d| d.display().to_string()),
                "cli": self.cli.as_ref().map(|d| d.display().to_string()),
                "registry_images": KNOWN_REGISTRY_IMAGES.iter().map(|i| (*i).to_owned()).chain(self.registry_images.iter().map(hex::encode)).collect::<Vec<_>>(),
+               "platform": host_platform(),
                "note": if self.moved_from_rc3 { Value::from(MOVED_NOTE) } else { Value::Null }})
     }
 
@@ -1480,7 +1490,7 @@ impl ProgramRegistryModule for ProgramRegistry {
                 timeouts: lezreg_sdk::storage::Timeouts { manifest: s(4), stream: s(6), dial: s(2) },
                 ..FetchConfig::default()
             };
-            let fetched = idl::fetch_idl(&e.idl, &cfg);
+            let fetched = idl::fetch_entry_idl(&e, &cfg).status;
             let mut v = js::idl_status(&fetched);
             // An IDL in a format the SDK does not know is still the IDL: hand it over.
             v["idl"] = match &fetched {
@@ -1798,7 +1808,7 @@ impl ProgramRegistryModule for ProgramRegistry {
                         return None;
                     }
                     fetches_left -= 1;
-                    let fetched = idl::fetch_idl(&entry.idl, &cfg);
+                    let fetched = idl::fetch_entry_idl(entry, &cfg).status;
                     if matches!(fetched, IdlStatus::Unavailable(_)) {
                         if let Ok(mut m) = IDL_MISSES.lock() {
                             m.retain(|_, (_, at)| now.saturating_sub(*at) < IDL_RETRY_MS);
@@ -2014,7 +2024,7 @@ impl ProgramRegistryModule for ProgramRegistry {
                         timeouts: lezreg_sdk::storage::Timeouts { manifest: s(2), stream: s(3), dial: s(1) },
                         ..FetchConfig::default()
                     };
-                    let f = idl::fetch_idl(&e.idl, &cfg);
+                    let f = idl::fetch_entry_idl(e, &cfg).status;
                     if matches!(f, IdlStatus::Unavailable(_)) {
                         if let Ok(mut m) = IDL_MISSES.lock() {
                             m.retain(|_, (_, at)| now.saturating_sub(*at) < IDL_RETRY_MS);
@@ -3555,5 +3565,18 @@ mod lez_testnet_default {
         assert_eq!(m.shown()["note"], Value::Null);
         m.moved_from_rc3 = true;
         assert_eq!(m.shown()["note"], MOVED_NOTE);
+    }
+
+    #[test]
+    fn config_reports_host_platform() {
+        let m = ProgramRegistry::with_settings("https://testnet.lez.logos.co".into(), None, lezreg_sdk::storage::DEFAULT_API.into(), None, None);
+        let p = m.shown()["platform"].as_str().unwrap_or("");
+        assert!(matches!(p, "darwin-arm64" | "linux-amd64" | "linux-arm64" | ""));
+        #[cfg(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "linux", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "aarch64"),
+        ))]
+        assert!(!p.is_empty());
     }
 }

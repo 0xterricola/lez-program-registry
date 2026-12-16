@@ -98,13 +98,22 @@ of program (`docs/CYCLES.md`).
   (needs the risc0 guest toolchain; `cycles_match_docs_cycles_md` checks `docs/CYCLES.md`), and
   `node --test` (JS SDK and the browser's logic). The module's tests run in `module.yml`. The full
   list is README §Tests.
-- The Basecamp module (`module/`, `program_registry` 0.5.0) and its app (`registry_browser`
-  0.3.4, needs module >= 0.5.0; both in the `registry_browser-v0.3.4` pre-release, the module for
-  Linux x86_64 only so far, a macOS 0.5.x package coming; the module catalog still lists 0.1.0;
-  one column with Back below about 760 px of content; render it
+- The Basecamp module (`module/`, `program_registry` 0.5.2) and its app (`registry_browser`
+  0.4.0, needs module >= 0.5.2; both pinned to `logos-module-builder` `c1572d8` for Basecamp
+  0.4.2; one column with Back below about 760 px of content; render it
   with `registry_browser/tools/render.py`, which also probes every item for running past the
   window's right edge, from answers built by `tools/answers_from_list.py` out of a read-only
-  `lezreg --network testnet list --json`): `check_app` fetches an app's `metadata.json` and release
+  `lezreg --network testnet list --json`): `program_registry` 0.5.2 reports `"platform"` in
+  `config_get` (`darwin-arm64`, `linux-amd64`, `linux-arm64`, or `""`) and uses hash-checked git
+  fallback (`idl::fetch_entry_idl`) in `list_unified`, `check_app`, and `get_idl` when no local
+  Storage HTTP node runs. `registry_browser` 0.4.0 ships a C++ backend (`registry_browser_backend`,
+  `"backend": "module"`) that forwards click-triggered `apps.install`,
+  `basecamp.repositories.manage`, `basecamp.packages.open`, and `basecamp.apps.launch` through
+  `intents_module` (`logos.bind_intents("intents_module")`, never through `program_registry` or
+  QML `logos.request`) and returns `{ok, data, error}` to QML; app listings show an Install in
+  Basecamp card (disabled on `mismatch`, `https://`-only `catalog` URL validation, and a manual
+  platform-filtered `.lgx` + `sha256` fallback when no `catalog` is listed). `check_app` fetches
+  an app's `metadata.json` and release
   digests from GitHub (only `raw.githubusercontent.com` and `api.github.com`, no redirects, no
   proxy; the reader is `lezreg_sdk::github`, shared with `lezreg`) for the three checks;
   `confirm_add` uploads the descriptor and stub through Basecamp's `storage_module` before

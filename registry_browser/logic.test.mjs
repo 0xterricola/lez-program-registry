@@ -6,7 +6,8 @@ import { programSectionNote, requestLines, clean, requestTitle, shortId, answer,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
-  CLAIM_ISSUE_URL, INSTALL_URL, WALLET_URL, openableUrl, wantsAllPages, listStatus, emptyText } from "./qml/logic.mjs";
+  CLAIM_ISSUE_URL, INSTALL_URL, WALLET_URL, openableUrl, wantsAllPages, listStatus, emptyText,
+  safeCatalogUrl, platformFiles, installTarget, installOutcome, manageReposOutcome, openPackagesOutcome } from "./qml/logic.mjs";
 
 let failures = 0;
 const check = (label, got, want) => {
@@ -290,6 +291,180 @@ check("empty text: nothing verified, said at once after the read", [emptyText(st
 }
 
 check("a community page says its IDL and status are the deployer entry's", [programSectionNote("community") !== "", programSectionNote("deployer")], [true, ""]);
+
+// ── 0.4.0: Install in Basecamp (safeCatalogUrl, platformFiles, installTarget, installOutcome) ──
+check("safeCatalogUrl accepts valid public https URLs and preserves path", [
+  safeCatalogUrl("https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json"),
+  safeCatalogUrl("https://raw.githubusercontent.com/jefdiesel/logos-modules/main/logos-repo.json"),
+  safeCatalogUrl("https://example.com:8443/repo.git"),
+], [
+  "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json",
+  "https://raw.githubusercontent.com/jefdiesel/logos-modules/main/logos-repo.json",
+  "https://example.com:8443/repo.git",
+]);
+check("safeCatalogUrl rejects hostile, non-https, local, IP, query, fragment, bidi and long URLs", [
+  safeCatalogUrl("http://example.com/logos-repo.json"),
+  safeCatalogUrl("file:///etc/passwd"),
+  safeCatalogUrl("javascript:alert(1)"),
+  safeCatalogUrl("https://user:pass@example.com/logos-repo.json"),
+  safeCatalogUrl("https://127.0.0.1/logos-repo.json"),
+  safeCatalogUrl("https://192.168.1.1/logos-repo.json"),
+  safeCatalogUrl("https://10.0.0.1/logos-repo.json"),
+  safeCatalogUrl("https://0177.0.0.1/logos-repo.json"),
+  safeCatalogUrl("https://0x7f.0.0.1/logos-repo.json"),
+  safeCatalogUrl("https://2130706433/logos-repo.json"),
+  safeCatalogUrl("https://[::1]/logos-repo.json"),
+  safeCatalogUrl("https://localhost/logos-repo.json"),
+  safeCatalogUrl("https://box.local/logos-repo.json"),
+  safeCatalogUrl("https://sub.localhost/logos-repo.json"),
+  safeCatalogUrl("https://example.com/logos-repo.json?a=1"),
+  safeCatalogUrl("https://example.com/logos-repo.json#frag"),
+  safeCatalogUrl("https://example.com/logos-repo.json\n"),
+  safeCatalogUrl("https://example.com/logos\u202Erepo.json"),
+  safeCatalogUrl("https://example.com/a b"),
+  safeCatalogUrl("https://example.com:0/repo.json"),
+  safeCatalogUrl("https://example.com:99999/repo.json"),
+  safeCatalogUrl("https://example.com/" + "a".repeat(240)),
+  safeCatalogUrl(null),
+  safeCatalogUrl(""),
+].every((v) => v === ""), true);
+
+const sampleFiles = [
+  { file: "vesting_ui-0.11.1-darwin-arm64.lgx", module: "vesting_ui", sha256: "aa", root: "r1" },
+  { file: "vesting-0.10.2-darwin-arm64.lgx", module: "vesting", sha256: "bb", root: "r2" },
+  { file: "vesting_ui-0.11.1-linux-amd64.lgx", module: "vesting_ui", sha256: "cc", root: "r3" },
+  { file: "chess_ui-linux-x86_64.lgx", module: "chess_ui", sha256: "dd", root: "r4" },
+  { file: "vesting_ui-0.11.1-linux-arm64.lgx", module: "vesting_ui", sha256: "ee", root: "r5" },
+  { file: "chess_ui-linux-aarch64.lgx", module: "chess_ui", sha256: "ff", root: "r6" },
+  { file: "vesting_ui-0.3.0-linux.lgx", module: "vesting_ui", sha256: "11", root: "r7" },
+  { file: "vesting_ui-0.3.0-windows.lgx", module: "vesting_ui", sha256: "22", root: "r8" },
+  { file: "bosphorus_ui-0.2.0.lgx", module: "bosphorus_ui", sha256: "33", root: "r9" },
+  { file: "SHA256SUMS.txt", module: "", sha256: "44", root: "" },
+];
+check("platformFiles darwin-arm64", platformFiles(sampleFiles, "darwin-arm64").map((f) => f.file),
+  ["vesting_ui-0.11.1-darwin-arm64.lgx", "vesting-0.10.2-darwin-arm64.lgx", "bosphorus_ui-0.2.0.lgx"]);
+check("platformFiles linux-amd64", platformFiles(sampleFiles, "linux-amd64").map((f) => f.file),
+  ["vesting_ui-0.11.1-linux-amd64.lgx", "chess_ui-linux-x86_64.lgx", "vesting_ui-0.3.0-linux.lgx", "bosphorus_ui-0.2.0.lgx"]);
+check("platformFiles linux-arm64", platformFiles(sampleFiles, "linux-arm64").map((f) => f.file),
+  ["vesting_ui-0.11.1-linux-arm64.lgx", "chess_ui-linux-aarch64.lgx", "vesting_ui-0.3.0-linux.lgx", "bosphorus_ui-0.2.0.lgx"]);
+check("platformFiles unknown returns all .lgx", platformFiles(sampleFiles, "").length, 9);
+check("platformFiles cleans hostile text", platformFiles([{ file: "app\u202E.lgx", module: "m\nx", sha256: "aa\nbb" }], "darwin-arm64"),
+  [{ file: "app.lgx", module: "m⏎x", sha256: "aa⏎bb", root: "" }]);
+
+const vestCatalog = "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json";
+const uVest = unified({
+  address: "A1LF5Yx1tkWSBuiw99ULvixrWKzw7fPMUH1P4y62JPTE",
+  module: "vesting_ui",
+  is_pure_app: true,
+  entry: { name: "vesting_ui", tags: ["app"], idl: { sha256: "h1" } },
+  descriptor: {
+    module: "vesting_ui",
+    catalog: vestCatalog,
+    release: { page: "https://github.com/jefdiesel/vest/releases/tag/v0.11.1", files: sampleFiles },
+  },
+});
+const vestVerified = { status: "verified", is_verified: true, binding: { entry: uVest.address, module: "vesting_ui", descriptor_sha256: "h1" } };
+const tVest = installTarget(uVest, vestVerified, "darwin-arm64");
+check("installTarget app with catalog and verified verdict", {
+  module: tVest.module,
+  repositoryUrl: tVest.repositoryUrl,
+  repositoryRejected: tVest.repositoryRejected,
+  mismatch: tVest.mismatch,
+  verified: tVest.verified,
+  releasePage: tVest.releasePage,
+  files: tVest.platformFiles.length,
+}, {
+  module: "vesting_ui",
+  repositoryUrl: vestCatalog,
+  repositoryRejected: false,
+  mismatch: false,
+  verified: true,
+  releasePage: "https://github.com/jefdiesel/vest/releases/tag/v0.11.1",
+  files: 3,
+});
+const uVestNoDesc = unified({
+  address: "A1LF5Yx1tkWSBuiw99ULvixrWKzw7fPMUH1P4y62JPTE",
+  module: "vesting_ui",
+  is_pure_app: false,
+  has_program: true,
+  entry: { name: "vesting_ui", tags: ["app"] },
+  descriptor: null,
+});
+check("installTarget app with descriptor: null and app tag still shows Install", installTarget(uVestNoDesc, null, "darwin-arm64"), {
+  module: "vesting_ui",
+  repositoryUrl: "",
+  repositoryRejected: false,
+  status: "listed",
+  mismatch: false,
+  verified: false,
+  releasePage: "",
+  platformFiles: [],
+});
+check("installTarget hidden for pure program, delisted, or invalid module", [
+  installTarget(up, null, "darwin-arm64"),
+  installTarget(Object.assign({}, uVest, { isDelisted: true }), null, "darwin-arm64"),
+  installTarget(Object.assign({}, uVest, { module: "BAD MODULE!" }), null, "darwin-arm64"),
+  installTarget(null, null, "darwin-arm64"),
+], [null, null, null, null]);
+check("installTarget mismatch verdict disables install", installTarget(uVest, { status: "mismatch", is_verified: false }, "darwin-arm64").mismatch, true);
+const tHostileCat = installTarget(Object.assign({}, uVest, { descriptor: { catalog: "http://127.0.0.1/evil.json" } }), null, "darwin-arm64");
+check("installTarget rejects hostile catalog URL", [tHostileCat.repositoryUrl, tHostileCat.repositoryRejected], ["", true]);
+
+const tNoRepo = Object.assign({}, tVest, { repositoryUrl: "" });
+const allOutcomes = [
+  installOutcome({ ok: true, data: {}, error: "" }, tVest),
+  installOutcome({ ok: false, error: "failed" }, tVest),
+  installOutcome({ ok: false, error: "failed" }, tNoRepo),
+  installOutcome({ ok: false, error: "unavailable" }, tVest),
+  installOutcome({ ok: false, error: "cancelled" }, tVest),
+  installOutcome({ ok: false, error: "timeout" }, tVest),
+  installOutcome({ ok: false, error: "not_declared" }, tVest),
+  installOutcome({ ok: false, error: "bad_request" }, tVest),
+  installOutcome({ ok: false, error: "no_bridge" }, tVest),
+  installOutcome({ ok: false, error: "weird\u202E\nerr" }, tVest),
+];
+check("installOutcome ok", allOutcomes[0], {
+  tone: "good",
+  text: "Opened vesting_ui in App Manager. Press Install there and confirm in Basecamp.",
+  showRepoUrl: false, showManageRepos: false, showPackageManager: false, showReleasePage: false, canRetry: false,
+});
+check("installOutcome failed with repositoryUrl", allOutcomes[1], {
+  tone: "warn",
+  text: "vesting_ui is not in your enabled Basecamp repositories. Add this repository in Basecamp's repository settings, then try again.",
+  showRepoUrl: true, showManageRepos: true, showPackageManager: false, showReleasePage: false, canRetry: true,
+});
+check("installOutcome failed without repositoryUrl", allOutcomes[2], {
+  tone: "warn",
+  text: "vesting_ui is not in your enabled Basecamp repositories. Add a repository that lists it in Basecamp's repository settings, or install its .lgx file in Package Manager.",
+  showRepoUrl: false, showManageRepos: true, showPackageManager: true, showReleasePage: true, canRetry: true,
+});
+check("installOutcome unavailable", [allOutcomes[3].tone, allOutcomes[3].showRepoUrl, allOutcomes[3].showManageRepos, allOutcomes[3].showPackageManager, allOutcomes[3].canRetry],
+  ["warn", true, true, true, true]);
+check("installOutcome cancelled", allOutcomes[4].text, "Cancelled. Nothing was installed.");
+check("installOutcome timeout", [allOutcomes[5].tone, allOutcomes[5].canRetry], ["warn", true]);
+check("installOutcome not_declared", [allOutcomes[6].tone, allOutcomes[6].canRetry], ["bad", false]);
+check("installOutcome bad_request", [allOutcomes[7].tone, allOutcomes[7].text.includes("(bad_request)")], ["bad", true]);
+check("installOutcome no_bridge", [allOutcomes[8].tone, allOutcomes[8].showRepoUrl, allOutcomes[8].canRetry], ["dim", true, false]);
+check("installOutcome unknown cleans hostile error", allOutcomes[9].text, "Could not open App Manager (weird⏎err).");
+check("installOutcome never claims installed on success",
+  allOutcomes.filter((o) => o.tone === "good" && /\binstalled\b/i.test(o.text)).length, 0);
+check("manageReposOutcome ok and error", [
+  manageReposOutcome({ ok: true }).tone,
+  manageReposOutcome({ ok: false, error: "bad\nerr" }),
+], [
+  "good",
+  { tone: "warn", text: "Could not open repository settings (bad⏎err). Open Settings → Repositories in Basecamp manually." },
+]);
+check("openPackagesOutcome ok and error", [
+  openPackagesOutcome({ ok: true }).tone,
+  openPackagesOutcome({ ok: false, error: "unavailable" }),
+], [
+  "good",
+  { tone: "warn", text: "Could not open Package Manager (unavailable). Open Package Manager from Basecamp's sidebar." },
+]);
+// Plan B check: Main.qml routes all intents through its backend replica, never logos.request.
+const mainQmlSrc = readFileSync(new URL("qml/Main.qml", import.meta.url), "utf8");
+check("qml/Main.qml uses backend replica, never logos.request", /\blogos\.request\b/.test(mainQmlSrc), false);
 
 console.log(failures ? `${failures} FAILED` : "all ok");
 process.exit(failures ? 1 : 0);

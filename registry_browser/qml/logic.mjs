@@ -798,3 +798,192 @@ export function withVerdict(u, v) {
   const out = Object.assign({}, u, { verdict: v, isVerified: verdictBoundTo(v, u) });
   return out;
 }
+
+// ── Install in Basecamp (apps.install + manual fallback) ──────────────────────────────────
+
+/** A public https:// Basecamp repository URL (matching sdk/rust/src/app_descriptor.rs), or "".
+ *  No credentials, no loopback/private/IPv4/IPv6 literal, no query or fragment, <= 256 chars,
+ *  ASCII graphic characters only. Does not strip .git. */
+export function safeCatalogUrl(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 256) return "";
+  if (raw.indexOf("https://") !== 0) return "";
+  if (!/^[A-Za-z0-9\-._~:\/!&()*+,;=%]+$/.test(raw)) return "";
+  const rest = raw.slice(8);
+  const slash = rest.indexOf("/");
+  const authority = slash >= 0 ? rest.slice(0, slash) : rest;
+  if (!authority) return "";
+  const colon = authority.indexOf(":");
+  let host = authority;
+  if (colon >= 0) {
+    if (authority.indexOf(":", colon + 1) >= 0) return "";
+    host = authority.slice(0, colon);
+    const portStr = authority.slice(colon + 1);
+    if (!/^[1-9][0-9]{0,4}$/.test(portStr)) return "";
+    const port = parseInt(portStr, 10);
+    if (isNaN(port) || port < 1 || port > 65535) return "";
+  }
+  const lower = host.toLowerCase();
+  if (!lower || lower.indexOf(".") < 0 || /^[.-]|[.-]$|\.\./.test(lower) || !/^[a-z0-9.-]+$/.test(lower)) return "";
+  if (lower === "localhost" || /\.localhost$/.test(lower) || /\.local$/.test(lower)) return "";
+  // Reject IPv4 literals in any form (dotted quad, shorthand, octal, hex): no public TLD is
+  // all-digits or starts with 0x.
+  const labels = lower.split(".");
+  const last = labels[labels.length - 1];
+  if (/^[0-9]+$/.test(last) || /^0x[0-9a-f]+$/.test(last)) return "";
+  return raw;
+}
+
+function filePlatformTag(filename) {
+  const n = String(filename || "").toLowerCase();
+  if (/(?:^|[-_.])(?:darwin|macos)[-_](?:arm64|aarch64)(?:$|[-_.])/.test(n)) return "darwin-arm64";
+  if (/(?:^|[-_.])(?:darwin|macos)[-_](?:amd64|x86_64)(?:$|[-_.])/.test(n)) return "darwin-amd64";
+  if (/(?:^|[-_.])linux[-_](?:amd64|x86_64)(?:$|[-_.])/.test(n)) return "linux-amd64";
+  if (/(?:^|[-_.])linux[-_](?:arm64|aarch64)(?:$|[-_.])/.test(n)) return "linux-arm64";
+  if (/(?:^|[-_.])(?:darwin|macos)(?:$|[-_.])/.test(n)) return "darwin";
+  if (/(?:^|[-_.])linux(?:$|[-_.])/.test(n)) return "linux";
+  if (/(?:^|[-_.])(?:windows|win64|win32)(?:$|[-_.])/.test(n)) return "windows";
+  return "";
+}
+
+/** Release .lgx files matching `platform` (plus platform-independent merged .lgx files).
+ *  When `platform` is empty/unknown, returns every .lgx file. */
+export function platformFiles(files, platform) {
+  const p = String(platform || "").toLowerCase();
+  const out = [];
+  for (const f of list(files)) {
+    if (!f || typeof f.file !== "string" || !/\.lgx$/i.test(f.file.trim())) continue;
+    const tag = filePlatformTag(f.file);
+    const keep = !p || tag === "" || tag === p || (tag === "darwin" && p.indexOf("darwin-") === 0) || (tag === "linux" && p.indexOf("linux-") === 0);
+    if (keep) {
+      out.push({
+        file: clean(f.file),
+        module: clean(f.module || ""),
+        sha256: clean(f.sha256 || ""),
+        root: clean(f.root || ""),
+      });
+    }
+  }
+  return out;
+}
+
+/** Whether an entry shows the Install in Basecamp card, and its validated fields, or null. */
+export function installTarget(u, verdict, platform) {
+  if (!u || u.isDelisted) return null;
+  const tags = list(u.entry && u.entry.tags);
+  const isApp = !!(u.isPureApp || tags.indexOf("app") >= 0 || u.descriptor);
+  if (!isApp || !isModuleName(u.module)) return null;
+  const d = u.descriptor || null;
+  const rawCatalog = d && d.catalog !== undefined && d.catalog !== null ? String(d.catalog) : "";
+  const repositoryUrl = rawCatalog !== "" ? safeCatalogUrl(rawCatalog) : "";
+  const repositoryRejected = rawCatalog.trim() !== "" && repositoryUrl === "";
+  const status = shownStatus(verdict, u);
+  const rel = d && d.release ? d.release : null;
+  return {
+    module: u.module,
+    repositoryUrl: repositoryUrl,
+    repositoryRejected: repositoryRejected,
+    status: status,
+    mismatch: status === "mismatch",
+    verified: status === "verified" || status === "verified_digest",
+    releasePage: linkUrl(rel && rel.page),
+    platformFiles: platformFiles(rel && rel.files, platform),
+  };
+}
+
+/** Maps an `apps.install` answer `{ok, data, error}` to plain words and next-step flags.
+ *  Never claims "installed" as a success outcome (the intent only opens App Manager). */
+export function installOutcome(res, target) {
+  const mod = clean(target && target.module ? target.module : "");
+  const hasRepo = !!(target && target.repositoryUrl);
+  const hasRelease = !!(target && target.releasePage);
+  const base = { tone: "dim", text: "", showRepoUrl: false, showManageRepos: false, showPackageManager: false, showReleasePage: false, canRetry: false };
+  if (res && res.ok) {
+    return Object.assign({}, base, {
+      tone: "good",
+      text: `Opened ${mod} in App Manager. Press Install there and confirm in Basecamp.`,
+    });
+  }
+  const err = String(res && res.error ? res.error : "");
+  if (err === "failed") {
+    if (hasRepo) {
+      return Object.assign({}, base, {
+        tone: "warn",
+        text: `${mod} is not in your enabled Basecamp repositories. Add this repository in Basecamp's repository settings, then try again.`,
+        showRepoUrl: true,
+        showManageRepos: true,
+        canRetry: true,
+      });
+    }
+    return Object.assign({}, base, {
+      tone: "warn",
+      text: `${mod} is not in your enabled Basecamp repositories. Add a repository that lists it in Basecamp's repository settings, or install its .lgx file in Package Manager.`,
+      showManageRepos: true,
+      showPackageManager: true,
+      showReleasePage: hasRelease,
+      canRetry: true,
+    });
+  }
+  if (err === "unavailable") {
+    return Object.assign({}, base, {
+      tone: "warn",
+      text: `App Manager is not available to handle install requests here. Open Applications or Package Manager in Basecamp to install ${mod}.`,
+      showRepoUrl: hasRepo,
+      showManageRepos: true,
+      showPackageManager: true,
+      canRetry: true,
+    });
+  }
+  if (err === "cancelled") {
+    return Object.assign({}, base, {
+      tone: "dim",
+      text: "Cancelled. Nothing was installed.",
+    });
+  }
+  if (err === "timeout") {
+    return Object.assign({}, base, {
+      tone: "warn",
+      text: "App Manager did not answer in time. Open Applications in Basecamp or try again.",
+      canRetry: true,
+    });
+  }
+  if (err === "not_declared") {
+    return Object.assign({}, base, {
+      tone: "bad",
+      text: "This version of Program Registry is not declared to ask for apps.install. Update Program Registry.",
+    });
+  }
+  if (err === "bad_request") {
+    return Object.assign({}, base, {
+      tone: "bad",
+      text: `Basecamp refused the install request for ${mod} (bad_request).`,
+    });
+  }
+  if (err === "no_bridge") {
+    return Object.assign({}, base, {
+      tone: "dim",
+      text: `This Basecamp version does not support app install requests. Add the repository in Basecamp settings and install ${mod} from App Manager.`,
+      showRepoUrl: hasRepo,
+    });
+  }
+  return Object.assign({}, base, {
+    tone: "warn",
+    text: `Could not open App Manager (${clean(err) || "unknown error"}).`,
+    canRetry: true,
+  });
+}
+
+/** Result words for `basecamp.repositories.manage`. */
+export function manageReposOutcome(res) {
+  if (res && res.ok) {
+    return { tone: "good", text: "Opened Basecamp repository settings. Add and enable the repository there, then return here and press Try again." };
+  }
+  return { tone: "warn", text: `Could not open repository settings (${clean(res && res.error) || "unknown error"}). Open Settings → Repositories in Basecamp manually.` };
+}
+
+/** Result words for `basecamp.packages.open`. */
+export function openPackagesOutcome(res) {
+  if (res && res.ok) {
+    return { tone: "good", text: "Opened Package Manager. Use Install from file with the downloaded .lgx." };
+  }
+  return { tone: "warn", text: `Could not open Package Manager (${clean(res && res.error) || "unknown error"}). Open Package Manager from Basecamp's sidebar.` };
+}

@@ -30,8 +30,8 @@ env:
   # Keep these equal to e2e.yml's (one sequencer cache for both).
   LEZ_TAG: v0.4.1
   LEZ_COMMIT: "34782113"  # quoted: a hex commit can read as a number in YAML
-  # The builder module/flake.nix and registry_browser/flake.nix pin (Basecamp 0.3.x's).
-  BUILDER_REV: de169fd45d7bdf6e28ce1f151b4c34880523ace9
+  # The builder module/flake.nix and registry_browser/flake.nix pin (Basecamp 0.4.2's).
+  BUILDER_REV: c1572d8fab858151e2547c752a856dc96215c290
   LOGOSCTL_VERSION: "0.3.2"
   LOGOSCTL_SHA256: 294fbcc6409a8851b7471582bdad2dbfaf681b5d1c67dfffec38ada925dc6762  # logosctl-x86_64-linux.tar.gz
   # Guests execute in-process (lee's `prove` feature): no r0vm, so no rzup install script.

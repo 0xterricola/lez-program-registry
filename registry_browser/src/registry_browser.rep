@@ -1,0 +1,22 @@
+#include <QString>
+#include <QVariantMap>
+
+// What the Program Registry view asks of its backend (`registry_browser_backend`).
+// All chain, LNS and Storage work stays on `program_registry`; this backend only
+// forwards click-triggered Basecamp intents through `intents_module` and returns
+// each `{ok, data, error}` answer to QML.
+class RegistryBrowser
+{
+    // True once onContextReady() has bound intents_module.
+    PROP(bool ready=false READONLY)
+
+    // Each slot starts one request immediately through intents_module (within
+    // Basecamp's 2-second click window, one request per click) and answers once
+    // via intentFinished(requestId, ok, data, error).
+    SLOT(void requestInstall(QString requestId, QString name, QString repositoryUrl))
+    SLOT(void manageRepositories(QString requestId))
+    SLOT(void openPackages(QString requestId))
+    SLOT(void launchApp(QString requestId, QString app))
+
+    SIGNAL(intentFinished(QString requestId, bool ok, QVariantMap data, QString error))
+}

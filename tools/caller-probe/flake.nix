@@ -7,7 +7,7 @@
   };
 
   inputs = {
-    logos-module-builder.url = "github:logos-co/logos-module-builder/de169fd45d7bdf6e28ce1f151b4c34880523ace9";
+    logos-module-builder.url = "github:logos-co/logos-module-builder/c1572d8fab858151e2547c752a856dc96215c290";
     # The input name must match the dependency name in metadata.json.
     program_registry.url = "path:../../module";
     program_registry.inputs.logos-module-builder.follows = "logos-module-builder";
