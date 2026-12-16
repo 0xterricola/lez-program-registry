@@ -2861,7 +2861,7 @@ mod tests {
             catalog: Some("https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json".into()),
             platforms: Some("macOS, Linux".into()),
             needs: vec!["vesting".into()],
-            programs: vec![prog_id.to_base58()],
+            programs: vec![prog_id],
             release: Some(DescriptorRelease {
                 version: "0.11.1".into(),
                 page: Some("https://github.com/jefdiesel/vest/releases/tag/v0.11.1".into()),
@@ -3832,7 +3832,8 @@ mod lez_testnet_default {
     #[test]
     fn config_reports_host_platform() {
         let m = ProgramRegistry::with_settings("https://testnet.lez.logos.co".into(), None, lezreg_sdk::storage::DEFAULT_API.into(), None, None);
-        let p = m.shown()["platform"].as_str().unwrap_or("");
+        let shown = m.shown();
+        let p = shown["platform"].as_str().unwrap_or("");
         assert!(matches!(p, "darwin-arm64" | "linux-amd64" | "linux-arm64" | ""));
         #[cfg(any(
             all(target_os = "macos", target_arch = "aarch64"),
