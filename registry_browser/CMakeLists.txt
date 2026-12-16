@@ -10,7 +10,7 @@ endif()
 # The name comes from metadata.json: the backend is built from it as the core
 # module `registry_browser_backend`.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/metadata.json" METADATA_JSON)
-string(JSON MODULE_NAME GET ${METADATA_JSON} name)
+string(JSON MODULE_NAME GET "${METADATA_JSON}" name)
 
 # Only IntentConsent from basecamp-installer-common (staged by the flake's preConfigure):
 # it speaks intents_module's requestAsync -> onSettled -> resultAsync protocol using QtCore only.
