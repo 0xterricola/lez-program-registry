@@ -22,6 +22,7 @@ import "logic.mjs" as Logic
 
 Item {
     id: root
+    objectName: "registry.root"
 
     // ── State ───────────────────────────────────────────────────────────
     property var config: null          // config_get: {sequencer, registry, storage_api, …}
@@ -1170,6 +1171,7 @@ Item {
                         // repository is listed.
                         Rectangle {
                             id: installCard
+                            objectName: "registry.installCard"
                             visible: !!detail.install
                             Layout.fillWidth: true
                             implicitHeight: installCol.implicitHeight + 16
@@ -1207,6 +1209,7 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Action {
+                                        objectName: "registry.install"
                                         label: root.installBusy ? "Opening App Manager…" : "Install in App Manager"
                                         strong: !!(detail.install && !detail.install.mismatch)
                                         enabledNow: !!(detail.install && !detail.install.mismatch) && !root.installBusy
@@ -1225,6 +1228,7 @@ Item {
                                     spacing: 5
                                     Text { textFormat: Text.PlainText
                                         Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        objectName: "registry.installResult"
                                         text: root.installResult && root.installResult.text ? root.installResult.text : ""
                                         color: root.installResult && root.installResult.tone ? root.toneColor(root.installResult.tone) : root.dim
                                         font.family: root.sans; font.pixelSize: root.px(13)
