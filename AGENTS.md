@@ -105,18 +105,23 @@ of program (`docs/CYCLES.md`).
   window's right edge, from answers built by `tools/answers_from_list.py` out of a read-only
   `lezreg --network testnet list --json`): `program_registry` 0.5.2 reports `"platform"` in
   `config_get` (`darwin-arm64`, `linux-amd64`, `linux-arm64`, or `""`), trusts both
-  `registry_browser` and `registry_browser_backend` in `TRUSTED_APPS`, and uses hash-checked git
+  `registry_browser` and `registry_browser_backend` in `TRUSTED_APPS`, uses hash-checked git
   fallback (`idl::fetch_entry_idl`) in `list_unified`, `check_app`, and `get_idl` when no local
-  Storage HTTP node runs. `registry_browser` 0.4.0 ships a C++ backend (`registry_browser_backend`,
+  Storage HTTP node runs, keeps community app listings (tagged `"app"`, or carrying a descriptor
+  with `catalog`/release `files`) as their own unified cards in `list_unified` (rather than hiding
+  them inside a Deployer program's `alternatives`), and returns the bound hash-checked descriptor
+  from `check_app`. `registry_browser` 0.4.0 ships a C++ backend (`registry_browser_backend`,
   `"backend": "module"`) that carries every `program_registry` call from the screen over
   `logos::LpClient("program_registry", moduleName())` (`callRegistry` / `registryReplied` with an
   allowlist of the 19 methods `Main.qml` uses; never QML `logos.callModuleAsync`) and forwards
   click-triggered `apps.install`, `basecamp.repositories.manage`, `basecamp.packages.open`, and
   `basecamp.apps.launch` through `intents_module` (`logos.bind_intents("intents_module")`, never
   through `program_registry` or QML `logos.request`), returning `{ok, data, error}` to QML; app
-  listings show an Install in
-  Basecamp card (disabled on `mismatch`, `https://`-only `catalog` URL validation, and a manual
-  platform-filtered `.lgx` + `sha256` fallback when no `catalog` is listed). `check_app` fetches
+  listings show an Install in Basecamp card (one-click `Install in App Manager` only when a
+  validated `https://` `catalog` URL is present and not `mismatch` — no-catalog targets are
+  refused in both QML and the backend and show manual platform-filtered `.lgx` + `sha256` steps
+  or a plain no-repository note with a release-page link; Deployer program detail also links to
+  its community app listings). `check_app` fetches
   an app's `metadata.json` and release
   digests from GitHub (only `raw.githubusercontent.com` and `api.github.com`, no redirects, no
   proxy; the reader is `lezreg_sdk::github`, shared with `lezreg`) for the three checks;

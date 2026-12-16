@@ -793,9 +793,56 @@ export function uploadedText(u, lnsName) {
 /** The list item `u` with a fresh verdict (after Check now), so its row shows it too. */
 export function withVerdict(u, v) {
   if (!u || !v) return u;
+  const patch = { verdict: v };
+  // If list_unified skipped fetching the descriptor (e.g. time budget) and check_app fetched a
+  // hash-checked descriptor for this exact module, attach it so the Install card sees catalog/files.
+  const vd = v.descriptor && typeof v.descriptor === "object" ? v.descriptor : null;
+  if (!u.descriptor && vd && (!vd.module || vd.module === u.module)) {
+    patch.descriptor = vd;
+    if (vd.title && (!u.title || u.title === u.module)) patch.title = String(vd.title);
+    if (vd.catalog || (vd.release && list(vd.release.files).length > 0)) patch.isInstallable = true;
+  }
+  const next = Object.assign({}, u, patch);
   // Verified only when the verdict is about exactly this entry, its module and the descriptor
   // the card shows (C1): an entry updated since the list was read is not the one checked.
-  const out = Object.assign({}, u, { verdict: v, isVerified: verdictBoundTo(v, u) });
+  next.isVerified = verdictBoundTo(v, next);
+  return next;
+}
+
+/** Status pill for an app listing (same rule as rowPills: claimsInTrust shows "Listed in trust"
+ *  until a bound verdict decides otherwise). */
+export function appListingBadge(u) {
+  if (!u) return verdictBadge("listed");
+  const status = shownStatus(u.verdict, u);
+  if (u.claimsInTrust && (status === "listed" || status === "unchecked")) return { text: "Listed in trust", tone: "warn" };
+  const b = verdictBadge(status);
+  return { text: b.text, tone: b.tone };
+}
+
+/** Community app listings targeting the same real program as Deployer entry `u`, from the loaded
+ *  unified list (and any full alternatives carried on `u`), newest seq first. */
+export function programAppListings(u, allItems) {
+  if (!u || !u.hasProgram || u.kind !== "deployer" || !u.program) return [];
+  const seen = {};
+  if (u.address) seen[u.address] = true;
+  const out = [];
+  const consider = (cand) => {
+    if (!cand || !cand.address || seen[cand.address]) return;
+    if (cand.program !== u.program) return;
+    if (!installTarget(cand, cand.verdict, "")) return;
+    seen[cand.address] = true;
+    out.push(cand);
+  };
+  for (const item of list(allItems)) consider(item);
+  for (const alt of list(u.alternatives)) {
+    if (alt && (alt.entry || alt.descriptor)) consider(unified(alt));
+  }
+  out.sort((a, b) => {
+    const sa = Number(a.seq || 0);
+    const sb = Number(b.seq || 0);
+    if (sb !== sa) return sb - sa;
+    return String(a.address || "").localeCompare(String(b.address || ""));
+  });
   return out;
 }
 
@@ -866,37 +913,53 @@ export function platformFiles(files, platform) {
   return out;
 }
 
-/** Whether an entry shows the Install in Basecamp card, and its validated fields, or null. */
+/** Whether an entry shows the Install in Basecamp card, and its validated fields, or null.
+ *  One-click `apps.install` is allowed only when `repositoryUrl !== ""` (`canOneClick === true`);
+ *  listings without a repository show manual `.lgx` + `sha256` steps or a plain no-repository note. */
 export function installTarget(u, verdict, platform) {
   if (!u || u.isDelisted) return null;
   const tags = list(u.entry && u.entry.tags);
-  const isApp = !!(u.isPureApp || tags.indexOf("app") >= 0 || u.descriptor);
-  if (!isApp || !isModuleName(u.module)) return null;
   const d = u.descriptor || null;
+  const hasDescInstall = !!(d && (d.catalog || (d.release && list(d.release.files).length > 0)));
+  const isApp = !!(u.isPureApp || tags.indexOf("app") >= 0 || d || hasDescInstall);
+  if (!isApp || !isModuleName(u.module)) return null;
   const rawCatalog = d && d.catalog !== undefined && d.catalog !== null ? String(d.catalog) : "";
   const repositoryUrl = rawCatalog !== "" ? safeCatalogUrl(rawCatalog) : "";
   const repositoryRejected = rawCatalog.trim() !== "" && repositoryUrl === "";
   const status = shownStatus(verdict, u);
   const rel = d && d.release ? d.release : null;
+  const allLgx = platformFiles(rel && rel.files, "");
+  const matched = platformFiles(rel && rel.files, platform);
   return {
     module: u.module,
     repositoryUrl: repositoryUrl,
+    canOneClick: repositoryUrl !== "",
     repositoryRejected: repositoryRejected,
     status: status,
     mismatch: status === "mismatch",
     verified: status === "verified" || status === "verified_digest",
     releasePage: linkUrl(rel && rel.page),
-    platformFiles: platformFiles(rel && rel.files, platform),
+    platformFiles: matched,
+    hasOtherPlatformFiles: allLgx.length > 0 && matched.length === 0,
   };
 }
 
 /** Maps an `apps.install` answer `{ok, data, error}` to plain words and next-step flags.
- *  Never claims "installed" as a success outcome (the intent only opens App Manager). */
+ *  Never claims "installed" as a success outcome (the intent only opens App Manager).
+ *  A target without a `repositoryUrl` can never use one-click `apps.install`. */
 export function installOutcome(res, target) {
   const mod = clean(target && target.module ? target.module : "");
   const hasRepo = !!(target && target.repositoryUrl);
   const hasRelease = !!(target && target.releasePage);
   const base = { tone: "dim", text: "", showRepoUrl: false, showManageRepos: false, showPackageManager: false, showReleasePage: false, canRetry: false };
+  if (!hasRepo) {
+    return Object.assign({}, base, {
+      tone: "warn",
+      text: "This listing names no Basecamp repository; one-click install in App Manager is disabled.",
+      showPackageManager: true,
+      showReleasePage: hasRelease,
+    });
+  }
   if (res && res.ok) {
     return Object.assign({}, base, {
       tone: "good",
@@ -905,21 +968,11 @@ export function installOutcome(res, target) {
   }
   const err = String(res && res.error ? res.error : "");
   if (err === "failed") {
-    if (hasRepo) {
-      return Object.assign({}, base, {
-        tone: "warn",
-        text: `${mod} is not in your enabled Basecamp repositories. Add this repository in Basecamp's repository settings, then try again.`,
-        showRepoUrl: true,
-        showManageRepos: true,
-        canRetry: true,
-      });
-    }
     return Object.assign({}, base, {
       tone: "warn",
-      text: `${mod} is not in your enabled Basecamp repositories. Add a repository that lists it in Basecamp's repository settings, or install its .lgx file in Package Manager.`,
+      text: `${mod} is not in your enabled Basecamp repositories. Add this repository in Basecamp's repository settings, then try again.`,
+      showRepoUrl: true,
       showManageRepos: true,
-      showPackageManager: true,
-      showReleasePage: hasRelease,
       canRetry: true,
     });
   }

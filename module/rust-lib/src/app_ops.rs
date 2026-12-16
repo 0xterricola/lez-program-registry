@@ -102,6 +102,19 @@ pub fn verification_to_json(v: &VerificationResult) -> Value {
     })
 }
 
+/// Whether a registry entry is an app listing: a pure app (`app_id(module)`), tagged `"app"`,
+/// or carrying a `lezreg-app/1` descriptor with a `catalog` URL or release `.lgx` files.
+pub fn is_app_listing(u: &UnifiedEntry) -> bool {
+    u.is_pure_app
+        || u.entry
+            .tags
+            .iter()
+            .any(|t| t == lezreg_sdk::app_descriptor::TAG_APP)
+        || u.descriptor.as_ref().is_some_and(|d| {
+            d.catalog.is_some() || d.release.as_ref().is_some_and(|r| !r.files.is_empty())
+        })
+}
+
 /// Stable JSON view of one [`UnifiedEntry`] for Basecamp QML views.
 pub fn unified_entry_to_json(u: &UnifiedEntry) -> Value {
     let alts: Vec<Value> = u
@@ -257,7 +270,42 @@ pub fn assemble_unified_list<R: Rpc>(
         ));
     }
 
-    let resolved = resolve_unified_list(unified, resolve_opts);
+    let mut resolved = resolve_unified_list(unified, resolve_opts);
+    // A community app listing (tagged "app", or carrying a descriptor with catalog/files) about a
+    // real program is an app card of its own, not hidden under the program's Deployer entry: that
+    // way it appears in All, Installable, Verified and search, runs its own three checks, and
+    // counts honestly in same_module_listings alongside any other listing of the same module.
+    // Non-app community entries about a program remain folded in the Deployer entry's alternatives.
+    let mut promoted = Vec::new();
+    for item in &mut resolved {
+        if item.alternatives.is_empty() {
+            continue;
+        }
+        let mut keep = Vec::new();
+        for alt in std::mem::take(&mut item.alternatives) {
+            if is_app_listing(&alt) {
+                promoted.push(alt);
+            } else {
+                keep.push(alt);
+            }
+        }
+        item.alternatives = keep;
+    }
+    if !promoted.is_empty() {
+        resolved.extend(promoted);
+        let mut per_module: HashMap<String, usize> = HashMap::new();
+        for item in &resolved {
+            *per_module.entry(item.entry.name.clone()).or_default() += 1;
+        }
+        for item in &mut resolved {
+            item.same_module_listings = per_module
+                .get(&item.entry.name)
+                .copied()
+                .unwrap_or(1)
+                .saturating_sub(1);
+        }
+        resolved.sort_by(|a, b| b.seq.cmp(&a.seq).then_with(|| a.address.cmp(&b.address)));
+    }
     let filtered = filter_unified_list(&resolved, filter);
     let items_json: Vec<Value> = filtered.into_iter().map(unified_entry_to_json).collect();
 

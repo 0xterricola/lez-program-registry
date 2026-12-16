@@ -489,8 +489,9 @@ Item {
     }
     /// Asks App Manager to show an app via `registry_browser_backend` -> `intents_module`.
     /// Fires immediately inside the click handler (Basecamp's 2-second click window).
+    /// Only targets with a validated `repositoryUrl` (`canOneClick`) may reach `apps.install`.
     function requestInstall(target) {
-        if (!target || target.mismatch || installBusy || !selected) return
+        if (!target || !target.canOneClick || !target.repositoryUrl || target.mismatch || installBusy || !selected) return
         installGen++
         var gen = installGen
         var addr = selected.address
@@ -1110,6 +1111,7 @@ Item {
                         readonly property var verdict: root.claim ? root.claim : u ? u.verdict : null
                         readonly property var trust: Logic.trustListing(u, verdict)
                         readonly property var install: Logic.installTarget(u, verdict, root.hostPlatform)
+                        readonly property var programApps: Logic.programAppListings(u, root.items)
 
                         Action { visible: root.narrow; label: "‹ Back to the list"; onPressed: root.back() }
 
@@ -1289,24 +1291,25 @@ Item {
                                     color: root.brass; font.family: root.sans; font.pixelSize: root.px(12)
                                 }
                                 Flow {
+                                    visible: !!(detail.install && detail.install.canOneClick)
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Action {
                                         objectName: "registry.install"
                                         label: root.installBusy ? "Opening App Manager…" : "Install in App Manager"
-                                        strong: !!(detail.install && !detail.install.mismatch)
-                                        enabledNow: !!(detail.install && !detail.install.mismatch) && !root.installBusy
+                                        strong: !!(detail.install && detail.install.canOneClick && !detail.install.mismatch)
+                                        enabledNow: !!(detail.install && detail.install.canOneClick && !detail.install.mismatch) && !root.installBusy
                                         onPressed: root.requestInstall(detail.install)
                                     }
                                 }
                                 Text { textFormat: Text.PlainText
-                                    visible: !!(root.installResult && root.installResult.state === "opening")
+                                    visible: !!(detail.install && detail.install.canOneClick && root.installResult && root.installResult.state === "opening")
                                     Layout.fillWidth: true; wrapMode: Text.Wrap
                                     text: "Opening App Manager…"
                                     color: root.dim; font.family: root.sans; font.pixelSize: root.px(13)
                                 }
                                 ColumnLayout {
-                                    visible: !!(root.installResult && root.installResult.state !== "opening")
+                                    visible: !!(detail.install && detail.install.canOneClick && root.installResult && root.installResult.state !== "opening")
                                     Layout.fillWidth: true
                                     spacing: 5
                                     Text { textFormat: Text.PlainText
@@ -1356,7 +1359,7 @@ Item {
                                         Action {
                                             visible: !!(root.installResult && root.installResult.canRetry)
                                             label: "Try again"
-                                            enabledNow: !root.installBusy && !!(detail.install && !detail.install.mismatch)
+                                            enabledNow: !root.installBusy && !!(detail.install && detail.install.canOneClick && !detail.install.mismatch)
                                             onPressed: root.requestInstall(detail.install)
                                         }
                                     }
@@ -1369,7 +1372,7 @@ Item {
                                     font.family: root.sans; font.pixelSize: root.px(12)
                                 }
                                 ColumnLayout {
-                                    visible: !!(detail.install && detail.install.repositoryUrl === "" && detail.install.platformFiles.length > 0)
+                                    visible: !!(detail.install && !detail.install.canOneClick && detail.install.platformFiles.length > 0)
                                     Layout.fillWidth: true
                                     Layout.topMargin: 4
                                     spacing: 4
@@ -1384,7 +1387,7 @@ Item {
                                         color: root.dim; font.family: root.sans; font.pixelSize: root.px(12)
                                     }
                                     Repeater {
-                                        model: detail.install && detail.install.repositoryUrl === "" ? detail.install.platformFiles : []
+                                        model: detail.install && !detail.install.canOneClick ? detail.install.platformFiles : []
                                         ColumnLayout {
                                             required property var modelData
                                             Layout.fillWidth: true
@@ -1433,7 +1436,91 @@ Item {
                                         }
                                     }
                                 }
+                                ColumnLayout {
+                                    visible: !!(detail.install && !detail.install.canOneClick && detail.install.platformFiles.length === 0)
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Text { textFormat: Text.PlainText
+                                        Layout.fillWidth: true; wrapMode: Text.Wrap
+                                        text: detail.install && detail.install.hasOtherPlatformFiles && root.hostPlatform !== ""
+                                            ? "This listing names no Basecamp repository, and has no release package for " + Logic.clean(root.hostPlatform) + "."
+                                            : "This listing names no Basecamp repository."
+                                        color: root.dim; font.family: root.sans; font.pixelSize: root.px(13)
+                                    }
+                                    Flow {
+                                        visible: !!(detail.install && detail.install.releasePage)
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Action {
+                                            label: "Open release page"
+                                            onPressed: root.openLink(detail.install.releasePage, "detail-install")
+                                        }
+                                        Action {
+                                            label: "Copy release page"
+                                            onPressed: root.copyText(detail.install.releasePage, "detail-install")
+                                        }
+                                    }
+                                }
                                 NoticeText { at: "detail-install" }
+                            }
+                        }
+
+                        // Community app listings for this program (each is also its own card in the
+                        // list; opening one runs its three checks and shows its Install card).
+                        Rectangle {
+                            visible: detail.programApps.length > 0
+                            Layout.fillWidth: true
+                            implicitHeight: progAppsCol.implicitHeight + 16
+                            radius: 6; color: root.slate; border.color: root.line
+                            ColumnLayout {
+                                id: progAppsCol
+                                anchors.fill: parent; anchors.margins: 8; spacing: 8
+                                Text { textFormat: Text.PlainText
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: "App listings for this program"
+                                    color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold
+                                }
+                                Repeater {
+                                    model: detail.programApps
+                                    ColumnLayout {
+                                        id: progAppItem
+                                        required property var modelData
+                                        readonly property var badge: Logic.appListingBadge(modelData)
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Flow {
+                                            id: progAppHead
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Text { textFormat: Text.PlainText
+                                                text: Logic.clean(progAppItem.modelData.title)
+                                                color: root.ink; font.family: root.sans; font.pixelSize: root.px(14); font.weight: Font.DemiBold
+                                            }
+                                            Text { textFormat: Text.PlainText
+                                                visible: text !== ""
+                                                text: Logic.versionText(progAppItem.modelData.version)
+                                                color: root.dim; font.family: root.sans; font.pixelSize: root.px(14)
+                                            }
+                                            Pill { text: progAppItem.badge.text; tone: progAppItem.badge.tone; maxWidth: progAppHead.width }
+                                        }
+                                        Text { textFormat: Text.PlainText
+                                            Layout.fillWidth: true; wrapMode: Text.Wrap
+                                            text: "Community"
+                                                + (progAppItem.modelData.lnsName ? "  ·  lns://" + Logic.clean(progAppItem.modelData.lnsName) : "")
+                                                + (progAppItem.modelData.author ? "  ·  author " + Logic.shortId(progAppItem.modelData.author) : "")
+                                            color: root.dim; font.family: root.mono; font.pixelSize: root.px(12)
+                                        }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+                                            Action {
+                                                label: "Open app listing"
+                                                strong: true
+                                                onPressed: root.open(progAppItem.modelData)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         // What the app's descriptor (lezreg-app/1 on Logos Storage) says.

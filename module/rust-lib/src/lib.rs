@@ -2065,6 +2065,11 @@ impl ProgramRegistryModule for ProgramRegistry {
             };
             out["cached"] = json!(false);
             out["checked_at"] = json!(now);
+            if let Some(d) = checked_descriptor.as_ref() {
+                if !refused {
+                    out["descriptor"] = d.to_json_value();
+                }
+            }
             if !local {
                 if self.app_checks.len() > 256 {
                     self.app_checks.retain(|_, c| c.fresh(now));
@@ -2750,6 +2755,261 @@ mod tests {
         ).unwrap();
         assert_eq!(mine["items"].as_array().unwrap().len(), 1);
         assert_eq!(mine["items"][0]["module"], "token");
+    }
+
+    #[test]
+    fn community_app_listing_on_deployer_program_is_its_own_card() {
+        use lezreg_sdk::{
+            AppDescriptor, AppVerdict, DescriptorRelease, DescriptorReleaseFile, LOADER,
+            LegOutcome, MockRpc, ResolveOptions, UnifiedFilter, VerificationResult,
+            app_descriptor::{app_id, no_program_build},
+            types::{ContentRef, Entry, Head, KIND_DEPLOYER, KIND_THIRD_PARTY, Link, SCHEMA, SourceRef, pda::addr},
+        };
+
+        let reg = AccountId::from_base58(REG).unwrap();
+        let rpc = MockRpc::new();
+
+        // 1. Deployer program "vest" (seq 0)
+        let prog_id = AccountId([0x30; 32]);
+        let prog_author = AccountId([0x31; 32]);
+        let prog_img = [0x44; 32];
+        let mut hdr_bytes = vec![0u8; 66];
+        hdr_bytes[1..33].copy_from_slice(&prog_img);
+        hdr_bytes[33..65].copy_from_slice(&[0x55; 32]);
+        rpc.set(prog_id, LOADER, hdr_bytes);
+
+        let dep_entry = Entry {
+            schema: SCHEMA,
+            kind: KIND_DEPLOYER,
+            flags: 0,
+            program: prog_id,
+            author: prog_author,
+            registrant: prog_author,
+            name: "vest".into(),
+            version: "0.11.1".into(),
+            author_label: "jefdiesel".into(),
+            description: "Token vesting program".into(),
+            tags: vec!["vesting".into()],
+            idl: ContentRef { cid: vec![1, 0x55, 0x12, 0x20, 1], sha256: [1; 32], size: 16, peer_hint: None },
+            source: SourceRef { repo: "https://github.com/jefdiesel/vest".into(), commit: vec![0xaa; 20], docker_root: ".".into(), archive: None },
+            build: no_program_build("vest", "methods/guest/Cargo.toml"),
+            image_id: prog_img,
+            registered_at: 100,
+            updated_at: 100,
+            revision: 1,
+        };
+        rpc.put(prog_id, reg, &dep_entry);
+        rpc.put(
+            addr::link(&reg, &prog_id),
+            reg,
+            &Link {
+                schema: SCHEMA,
+                seq: 0,
+                kind: KIND_DEPLOYER,
+                program: prog_id,
+                name: "vest".into(),
+                author: prog_author,
+                prev_global: None,
+                prev_name: None,
+                prev_author: None,
+                prev_program: None,
+            },
+        );
+
+        // 2. Non-app community entry for "vest" (seq 1): stays folded in alternatives
+        let alt_acct = AccountId([0x32; 32]);
+        let alt_addr = addr::third_party_entry(&reg, &prog_id, &alt_acct);
+        let alt_entry = Entry {
+            kind: KIND_THIRD_PARTY,
+            author: alt_acct,
+            registrant: alt_acct,
+            name: "vest".into(),
+            author_label: "auditor".into(),
+            tags: vec!["audit".into()],
+            registered_at: 150,
+            updated_at: 150,
+            ..dep_entry.clone()
+        };
+        rpc.put(alt_addr, reg, &alt_entry);
+        rpc.put(
+            addr::link(&reg, &alt_addr),
+            reg,
+            &Link {
+                schema: SCHEMA,
+                seq: 1,
+                kind: KIND_THIRD_PARTY,
+                program: prog_id,
+                name: "vest".into(),
+                author: alt_acct,
+                prev_global: Some(prog_id),
+                prev_name: Some(prog_id),
+                prev_author: None,
+                prev_program: Some(prog_id),
+            },
+        );
+
+        // 3. Community app listing "vesting_ui" targeting the real program (seq 2): promoted to its own card
+        let app_acct = AccountId([0x33; 32]);
+        let app_addr = addr::third_party_entry(&reg, &prog_id, &app_acct);
+        let vest_desc = AppDescriptor {
+            module: "vesting_ui".into(),
+            title: "Vest".into(),
+            description: "Token vesting app".into(),
+            developer: Some("jefdiesel".into()),
+            repo: Some("https://github.com/jefdiesel/vest".into()),
+            lns_name: Some("names".into()),
+            catalog: Some("https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json".into()),
+            platforms: Some("macOS, Linux".into()),
+            needs: vec!["vesting".into()],
+            programs: vec![prog_id.to_base58()],
+            release: Some(DescriptorRelease {
+                version: "0.11.1".into(),
+                page: Some("https://github.com/jefdiesel/vest/releases/tag/v0.11.1".into()),
+                files: vec![DescriptorReleaseFile {
+                    file: "vesting_ui-0.11.1.lgx".into(),
+                    module: Some("vesting_ui".into()),
+                    sha256: [0x11; 32],
+                    root: [0x22; 32],
+                    manifest: None,
+                    cid: None,
+                }],
+            }),
+            note: None,
+            listed: Some("2026-12-16".into()),
+            trust: None,
+        };
+        let vest_cref = vest_desc.raw_content_ref().unwrap();
+        let app_entry = Entry {
+            kind: KIND_THIRD_PARTY,
+            author: app_acct,
+            registrant: app_acct,
+            name: "vesting_ui".into(),
+            version: "0.11.1".into(),
+            author_label: "lns:names".into(),
+            tags: vec!["app".into()],
+            idl: vest_cref,
+            registered_at: 200,
+            updated_at: 200,
+            ..dep_entry.clone()
+        };
+        rpc.put(app_addr, reg, &app_entry);
+        rpc.put(
+            addr::link(&reg, &app_addr),
+            reg,
+            &Link {
+                schema: SCHEMA,
+                seq: 2,
+                kind: KIND_THIRD_PARTY,
+                program: prog_id,
+                name: "vesting_ui".into(),
+                author: app_acct,
+                prev_global: Some(alt_addr),
+                prev_name: None,
+                prev_author: None,
+                prev_program: Some(alt_addr),
+            },
+        );
+
+        // 4. Separate pure-app listing sharing module name "vesting_ui" (seq 3)
+        let other_app_id = app_id("vesting_ui").unwrap();
+        let other_acct = AccountId([0x34; 32]);
+        let other_addr = addr::third_party_entry(&reg, &other_app_id, &other_acct);
+        let other_entry = Entry {
+            kind: KIND_THIRD_PARTY,
+            program: other_app_id,
+            author: other_acct,
+            registrant: other_acct,
+            name: "vesting_ui".into(),
+            version: "0.3.0".into(),
+            author_label: "lns:yayvesting".into(),
+            tags: vec!["app".into(), "in-trust".into()],
+            image_id: [0; 32],
+            registered_at: 250,
+            updated_at: 250,
+            ..dep_entry.clone()
+        };
+        rpc.put(other_addr, reg, &other_entry);
+        rpc.put(
+            addr::link(&reg, &other_addr),
+            reg,
+            &Link {
+                schema: SCHEMA,
+                seq: 3,
+                kind: KIND_THIRD_PARTY,
+                program: other_app_id,
+                name: "vesting_ui".into(),
+                author: other_acct,
+                prev_global: Some(app_addr),
+                prev_name: Some(app_addr),
+                prev_author: None,
+                prev_program: None,
+            },
+        );
+
+        rpc.put(
+            addr::global_head(&reg),
+            reg,
+            &Head { schema: SCHEMA, count: 4, newest: Some(other_addr) },
+        );
+
+        let reader = Registry::new(rpc, reg);
+        let desc_of = |e: &Entry| (e.author == app_acct).then(|| vest_desc.clone());
+        let verdict_of = |a: &AccountId, e: &Entry, _: Option<&AppDescriptor>| -> Option<VerificationResult> {
+            if e.author != app_acct {
+                return None;
+            }
+            Some(VerificationResult {
+                verdict: AppVerdict::Verified,
+                failed_check: None,
+                failed_leg: None,
+                leg1: LegOutcome::Passed,
+                leg2: LegOutcome::Passed,
+                leg3: LegOutcome::Passed,
+                reason: "Published by lns:names".into(),
+                publisher: Some("names".into()),
+                forwarded_from: None,
+                version: Some("0.11.1".into()),
+                unchecked_siblings: Vec::new(),
+                binding: Some(lezreg_sdk::VerifyBinding::of_entry(*a, e)),
+            })
+        };
+
+        let all = app_ops::assemble_unified_list(
+            &reader, None, 20, &UnifiedFilter::All, "all", &ResolveOptions::default(),
+            &desc_of, &verdict_of,
+        ).unwrap();
+        let items = all["items"].as_array().unwrap();
+        // 3 top-level cards: yayvesting (seq 3), Vest app (seq 2), vest Deployer (seq 0).
+        // The non-app audit community entry (seq 1) stays inside vest's alternatives.
+        assert_eq!(items.len(), 3, "{all}");
+        let vest_app = items.iter().find(|i| i["address"] == app_addr.to_base58()).unwrap();
+        assert_eq!(vest_app["module"], "vesting_ui");
+        assert_eq!(vest_app["title"], "Vest");
+        assert_eq!(vest_app["has_program"], true);
+        assert_eq!(vest_app["is_installable"], true);
+        assert_eq!(vest_app["is_verified"], true);
+        assert_eq!(vest_app["same_module_listings"], 1);
+        assert_eq!(vest_app["descriptor"]["catalog"], "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json");
+        let yay = items.iter().find(|i| i["address"] == other_addr.to_base58()).unwrap();
+        assert_eq!(yay["same_module_listings"], 1);
+        let vest_prog = items.iter().find(|i| i["address"] == prog_id.to_base58()).unwrap();
+        assert_eq!(vest_prog["alternatives_count"], 1);
+        assert_eq!(vest_prog["alternatives"][0]["address"], alt_addr.to_base58());
+
+        // Installable and Verified pills both find the promoted community app listing.
+        let inst = app_ops::assemble_unified_list(
+            &reader, None, 20, &UnifiedFilter::Installable, "installable", &ResolveOptions::default(),
+            &desc_of, &verdict_of,
+        ).unwrap();
+        assert_eq!(inst["items"].as_array().unwrap().len(), 1);
+        assert_eq!(inst["items"][0]["address"], app_addr.to_base58());
+
+        let ver = app_ops::assemble_unified_list(
+            &reader, None, 20, &UnifiedFilter::Verified, "verified", &ResolveOptions::default(),
+            &desc_of, &verdict_of,
+        ).unwrap();
+        assert_eq!(ver["items"].as_array().unwrap().len(), 1);
+        assert_eq!(ver["items"][0]["address"], app_addr.to_base58());
     }
 
     #[test]

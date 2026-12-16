@@ -7,7 +7,8 @@ import { programSectionNote, requestLines, clean, requestTitle, shortId, answer,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
   CLAIM_ISSUE_URL, INSTALL_URL, WALLET_URL, openableUrl, wantsAllPages, listStatus, emptyText,
-  safeCatalogUrl, platformFiles, installTarget, installOutcome, manageReposOutcome, openPackagesOutcome } from "./qml/logic.mjs";
+  safeCatalogUrl, platformFiles, installTarget, installOutcome, manageReposOutcome, openPackagesOutcome,
+  appListingBadge, programAppListings } from "./qml/logic.mjs";
 
 let failures = 0;
 const check = (label, got, want) => {
@@ -368,19 +369,23 @@ const tVest = installTarget(uVest, vestVerified, "darwin-arm64");
 check("installTarget app with catalog and verified verdict", {
   module: tVest.module,
   repositoryUrl: tVest.repositoryUrl,
+  canOneClick: tVest.canOneClick,
   repositoryRejected: tVest.repositoryRejected,
   mismatch: tVest.mismatch,
   verified: tVest.verified,
   releasePage: tVest.releasePage,
   files: tVest.platformFiles.length,
+  hasOtherPlatformFiles: tVest.hasOtherPlatformFiles,
 }, {
   module: "vesting_ui",
   repositoryUrl: vestCatalog,
+  canOneClick: true,
   repositoryRejected: false,
   mismatch: false,
   verified: true,
   releasePage: "https://github.com/jefdiesel/vest/releases/tag/v0.11.1",
   files: 3,
+  hasOtherPlatformFiles: false,
 });
 const uVestNoDesc = unified({
   address: "A1LF5Yx1tkWSBuiw99ULvixrWKzw7fPMUH1P4y62JPTE",
@@ -390,16 +395,44 @@ const uVestNoDesc = unified({
   entry: { name: "vesting_ui", tags: ["app"] },
   descriptor: null,
 });
-check("installTarget app with descriptor: null and app tag still shows Install", installTarget(uVestNoDesc, null, "darwin-arm64"), {
+check("installTarget app with descriptor: null and app tag shows card without one-click", installTarget(uVestNoDesc, null, "darwin-arm64"), {
   module: "vesting_ui",
   repositoryUrl: "",
+  canOneClick: false,
   repositoryRejected: false,
   status: "listed",
   mismatch: false,
   verified: false,
   releasePage: "",
   platformFiles: [],
+  hasOtherPlatformFiles: false,
 });
+// Fix 1: no-catalog listing (yayvesting) with only Linux/Windows files on macOS gets no one-click
+// button and reports hasOtherPlatformFiles: true (on Linux it gets its matching manual files).
+const uYay = unified({
+  address: "5uFqQ2ykvKFRw3QW6bG3aA9Tev3QVTwZ9T3TP5bvG7jM",
+  module: "vesting_ui",
+  is_pure_app: true,
+  entry: { name: "vesting_ui", tags: ["app", "in-trust"] },
+  descriptor: {
+    module: "vesting_ui",
+    catalog: null,
+    release: {
+      version: "0.3.0",
+      page: "https://github.com/yayguru/lez-vesting/releases/tag/v0.3.0",
+      files: [
+        { file: "vesting_ui-0.3.0-linux.lgx", module: "vesting_ui", sha256: "c1" },
+        { file: "vesting_ui-0.3.0-windows.lgx", module: "vesting_ui", sha256: "2e" },
+      ],
+    },
+  },
+});
+const tYayMac = installTarget(uYay, null, "darwin-arm64");
+const tYayLinux = installTarget(uYay, null, "linux-amd64");
+check("fix 1: no-catalog listing has canOneClick false on every platform", [tYayMac.canOneClick, tYayLinux.canOneClick], [false, false]);
+check("fix 1: no-catalog listing reports platform files on Linux and other-platform note on Mac",
+  [tYayMac.platformFiles.length, tYayMac.hasOtherPlatformFiles, tYayLinux.platformFiles.length, tYayLinux.hasOtherPlatformFiles],
+  [0, true, 1, false]);
 check("installTarget hidden for pure program, delisted, or invalid module", [
   installTarget(up, null, "darwin-arm64"),
   installTarget(Object.assign({}, uVest, { isDelisted: true }), null, "darwin-arm64"),
@@ -408,9 +441,9 @@ check("installTarget hidden for pure program, delisted, or invalid module", [
 ], [null, null, null, null]);
 check("installTarget mismatch verdict disables install", installTarget(uVest, { status: "mismatch", is_verified: false }, "darwin-arm64").mismatch, true);
 const tHostileCat = installTarget(Object.assign({}, uVest, { descriptor: { catalog: "http://127.0.0.1/evil.json" } }), null, "darwin-arm64");
-check("installTarget rejects hostile catalog URL", [tHostileCat.repositoryUrl, tHostileCat.repositoryRejected], ["", true]);
+check("installTarget rejects hostile catalog URL and disables one-click", [tHostileCat.repositoryUrl, tHostileCat.canOneClick, tHostileCat.repositoryRejected], ["", false, true]);
 
-const tNoRepo = Object.assign({}, tVest, { repositoryUrl: "" });
+const tNoRepo = Object.assign({}, tVest, { repositoryUrl: "", canOneClick: false });
 const allOutcomes = [
   installOutcome({ ok: true, data: {}, error: "" }, tVest),
   installOutcome({ ok: false, error: "failed" }, tVest),
@@ -433,11 +466,21 @@ check("installOutcome failed with repositoryUrl", allOutcomes[1], {
   text: "vesting_ui is not in your enabled Basecamp repositories. Add this repository in Basecamp's repository settings, then try again.",
   showRepoUrl: true, showManageRepos: true, showPackageManager: false, showReleasePage: false, canRetry: true,
 });
-check("installOutcome failed without repositoryUrl", allOutcomes[2], {
-  tone: "warn",
-  text: "vesting_ui is not in your enabled Basecamp repositories. Add a repository that lists it in Basecamp's repository settings, or install its .lgx file in Package Manager.",
-  showRepoUrl: false, showManageRepos: true, showPackageManager: true, showReleasePage: true, canRetry: true,
-});
+check("fix 1: installOutcome refuses no-catalog target (even on ok or failed)", [
+  allOutcomes[2],
+  installOutcome({ ok: true, data: {}, error: "" }, tNoRepo),
+], [
+  {
+    tone: "warn",
+    text: "This listing names no Basecamp repository; one-click install in App Manager is disabled.",
+    showRepoUrl: false, showManageRepos: false, showPackageManager: true, showReleasePage: true, canRetry: false,
+  },
+  {
+    tone: "warn",
+    text: "This listing names no Basecamp repository; one-click install in App Manager is disabled.",
+    showRepoUrl: false, showManageRepos: false, showPackageManager: true, showReleasePage: true, canRetry: false,
+  },
+]);
 check("installOutcome unavailable", [allOutcomes[3].tone, allOutcomes[3].showRepoUrl, allOutcomes[3].showManageRepos, allOutcomes[3].showPackageManager, allOutcomes[3].canRetry],
   ["warn", true, true, true, true]);
 check("installOutcome cancelled", allOutcomes[4].text, "Cancelled. Nothing was installed.");
@@ -448,6 +491,98 @@ check("installOutcome no_bridge", [allOutcomes[8].tone, allOutcomes[8].showRepoU
 check("installOutcome unknown cleans hostile error", allOutcomes[9].text, "Could not open App Manager (weird⏎err).");
 check("installOutcome never claims installed on success",
   allOutcomes.filter((o) => o.tone === "good" && /\binstalled\b/i.test(o.text)).length, 0);
+
+// Fix 2: community app listing on a real program (Vest vesting_ui on Ag79... program)
+{
+  const VEST_PROG = "Ag79cViDXWm9GaSeWF5CnRMjpMTVSwrdVpWzSCSYz4WE";
+  const VEST_APP_ADDR = "A1LF5Yx1tkWSBuiw99ULvixrWKzw7fPMUH1P4y62JPTE";
+  const VEST_AUTHOR = "HLM6LznF6SDKkNcjxVUuCxQrvG9mZPk7ZuptgzQkR4xP";
+  const uVestProg = unified({
+    address: VEST_PROG,
+    seq: 27,
+    kind: "deployer",
+    has_program: true,
+    is_pure_app: false,
+    program_status: "fresh",
+    module: "vest",
+    title: "vest",
+    version: "0.11.1",
+    entry: { name: "vest", version: "0.11.1", program: VEST_PROG, author: P, tags: ["vesting", "rfp-017"] },
+    descriptor: null,
+    verdict: null,
+  });
+  const uVestApp = unified({
+    address: VEST_APP_ADDR,
+    seq: 28,
+    kind: { third_party: { publisher: VEST_AUTHOR } },
+    has_program: true,
+    is_pure_app: false,
+    program_status: "fresh",
+    module: "vesting_ui",
+    title: "Vest",
+    version: "0.11.1",
+    lns_name: "names",
+    author: VEST_AUTHOR,
+    entry: { name: "vesting_ui", version: "0.11.1", program: VEST_PROG, author: VEST_AUTHOR, author_label: "lns:names", tags: ["app"], idl: { sha256: "h2" } },
+    descriptor: {
+      module: "vesting_ui",
+      title: "Vest",
+      catalog: vestCatalog,
+      release: { version: "0.11.1", page: "https://github.com/jefdiesel/vest/releases/tag/v0.11.1", files: [{ file: "vesting_ui-0.11.1.lgx", module: "vesting_ui", sha256: "aa" }] },
+    },
+    verdict: { status: "verified", is_verified: true, binding: { entry: VEST_APP_ADDR, module: "vesting_ui", descriptor_sha256: "h2" } },
+    is_verified: true,
+  });
+  const uVestAudit = unified({
+    address: "Audit11111111111111111111111111111111111111",
+    seq: 26,
+    kind: { third_party: { publisher: Q } },
+    has_program: true,
+    is_pure_app: false,
+    module: "vest",
+    title: "vest",
+    entry: { name: "vest", version: "0.11.1", program: VEST_PROG, author: Q, tags: ["audit"] },
+    descriptor: null,
+  });
+  // Vest Deployer program itself has no Install card; its community app listing does (with catalog).
+  check("fix 2: Vest program has no direct installTarget, its community app listing has one-click", [
+    installTarget(uVestProg, null, "darwin-arm64"),
+    installTarget(uVestApp, uVestApp.verdict, "darwin-arm64").canOneClick,
+    installTarget(uVestApp, uVestApp.verdict, "darwin-arm64").repositoryUrl,
+  ], [null, true, vestCatalog]);
+  // programAppListings finds Vest app (and ignores the non-app audit entry and unrelated apps).
+  const found = programAppListings(uVestProg, [uVestProg, uVestApp, uVestAudit, uYay]);
+  check("fix 2: programAppListings finds community app listings for a Deployer program only", [
+    found.map((x) => x.address),
+    programAppListings(uVestApp, [uVestProg, uVestApp]),
+    programAppListings(uYay, [uYay]),
+  ], [[VEST_APP_ADDR], [], []]);
+  check("fix 2: appListingBadge reflects bound verified, listed in trust, and mismatch honestly", [
+    appListingBadge(uVestApp).text,
+    appListingBadge(trustRow).text,
+    appListingBadge(Object.assign({}, uVestApp, { verdict: { status: "mismatch", is_verified: false } })).text,
+  ], ["Verified ✓", "Listed in trust", "Mismatch !"]);
+  // withVerdict picks up a hash-checked descriptor returned by check_app if list_unified skipped it.
+  const noDescYet = Object.assign({}, uVestApp, { descriptor: null, title: "vesting_ui", isInstallable: false, verdict: null, isVerified: false });
+  const afterCheck = withVerdict(noDescYet, {
+    status: "verified",
+    is_verified: true,
+    binding: { entry: VEST_APP_ADDR, module: "vesting_ui", descriptor_sha256: "h2" },
+    descriptor: uVestApp.descriptor,
+  });
+  check("fix 2: withVerdict adopts matching descriptor from check_app", [
+    afterCheck.title,
+    afterCheck.isInstallable,
+    afterCheck.isVerified,
+    installTarget(afterCheck, afterCheck.verdict, "darwin-arm64").canOneClick,
+  ], ["Vest", true, true, true]);
+  const wrongModCheck = withVerdict(noDescYet, {
+    status: "listed",
+    is_verified: false,
+    descriptor: { module: "other_app", catalog: vestCatalog },
+  });
+  check("fix 2: withVerdict ignores descriptor for another module", wrongModCheck.descriptor, null);
+}
 check("manageReposOutcome ok and error", [
   manageReposOutcome({ ok: true }).tone,
   manageReposOutcome({ ok: false, error: "bad\nerr" }),
@@ -472,6 +607,10 @@ check("qml/Main.qml routes program_registry through backend, never logos.callMod
 check("qml/Main.qml keeps Basecamp test object names",
   ["registry.root", "registry.installCard", "registry.install", "registry.installResult"]
     .every((name) => mainQmlSrc.includes(`objectName: "${name}"`)), true);
+check("fix 1: Main.qml requestInstall requires repositoryUrl and canOneClick",
+  /function requestInstall\(target\)\s*\{\s*if \([^)]*!target\.canOneClick[^)]*!target\.repositoryUrl/.test(mainQmlSrc), true);
+check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl before apps.install",
+  /void RegistryBrowserBackend::requestInstall[\s\S]*?repo\.isEmpty\(\)[\s\S]*?bad_request[\s\S]*?askIntent\(requestId,\s*QStringLiteral\("apps\.install"\)/.test(backendCppSrc), true);
 
 {
   // Parse the backend allowlist from RegistryBrowserBackend.cpp.

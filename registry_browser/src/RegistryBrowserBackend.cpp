@@ -103,10 +103,17 @@ void RegistryBrowserBackend::onContextReady()
 
 void RegistryBrowserBackend::requestInstall(QString requestId, QString name, QString repositoryUrl)
 {
+    const QString repo = repositoryUrl.trimmed();
+    if (name.trimmed().isEmpty() || repo.isEmpty()) {
+        QPointer<RegistryBrowserBackend> self(this);
+        QMetaObject::invokeMethod(this, [self, requestId] {
+            if (self) emit self->intentFinished(requestId, false, {}, QStringLiteral("bad_request"));
+        }, Qt::QueuedConnection);
+        return;
+    }
     QVariantMap params;
     params.insert(QStringLiteral("name"), name);
-    if (!repositoryUrl.isEmpty())
-        params.insert(QStringLiteral("repositoryUrl"), repositoryUrl);
+    params.insert(QStringLiteral("repositoryUrl"), repo);
     askIntent(requestId, QStringLiteral("apps.install"), params);
 }
 
