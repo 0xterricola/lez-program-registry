@@ -311,7 +311,7 @@ export function unified(item) {
     program: String(program || ""),
     module: String(it.module || name || ""),
     title: String(it.title || (desc && desc.title) || name || ""),
-    version: String(it.version || (e ? e.version : "")),
+    version: String(it.version || (e && e.version) || ""),
     lnsName: it.lns_name ? String(it.lns_name) : "",
     // An older module can't tell: an entry is then shown as what the chain says it is.
     isPureApp: !!it.is_pure_app,
@@ -913,6 +913,29 @@ export function platformFiles(files, platform) {
   return out;
 }
 
+/** The app's own release file root (`release.files[]` where `module === moduleName`), preferring
+ *  an exact platform match, then a merged platform-independent `.lgx`, then an OS-family match. */
+function appFileRoot(files, moduleName, platform) {
+  if (!moduleName) return "";
+  const p = String(platform || "").toLowerCase();
+  const candidates = [];
+  for (const f of list(files)) {
+    if (!f || typeof f.module !== "string" || f.module.trim() !== moduleName) continue;
+    const rawRoot = f.root !== undefined && f.root !== null ? String(f.root).trim() : "";
+    if (!rawRoot || isZeroHex(rawRoot)) continue;
+    const tag = filePlatformTag(f.file);
+    let rank = -1;
+    if (!p) rank = tag === "" ? 0 : 1;
+    else if (tag === p) rank = 0;
+    else if (tag === "") rank = 1;
+    else if ((tag === "darwin" && p.indexOf("darwin-") === 0) || (tag === "linux" && p.indexOf("linux-") === 0)) rank = 2;
+    if (rank >= 0) candidates.push({ rank: rank, root: clean(rawRoot) });
+  }
+  if (!candidates.length) return "";
+  candidates.sort((a, b) => a.rank - b.rank);
+  return candidates[0].root;
+}
+
 /** Whether an entry shows the Install in Basecamp card, and its validated fields, or null.
  *  One-click `apps.install` is allowed only when `repositoryUrl !== ""` (`canOneClick === true`);
  *  listings without a repository show manual `.lgx` + `sha256` steps or a plain no-repository note. */
@@ -930,8 +953,17 @@ export function installTarget(u, verdict, platform) {
   const rel = d && d.release ? d.release : null;
   const allLgx = platformFiles(rel && rel.files, "");
   const matched = platformFiles(rel && rel.files, platform);
+  const rawVersion = (rel && rel.version !== undefined && rel.version !== null ? String(rel.version).trim() : "")
+    || (u.version !== undefined && u.version !== null ? String(u.version).trim() : "")
+    || (u.entry && u.entry.version !== undefined && u.entry.version !== null ? String(u.entry.version).trim() : "");
+  const version = rawVersion ? clean(rawVersion) : "";
+  const descModule = d && typeof d.module === "string" ? d.module.trim() : "";
+  const appModule = descModule && descModule !== u.module ? "" : u.module;
+  const rootHash = appFileRoot(rel && rel.files, appModule, platform);
   return {
     module: u.module,
+    version: version,
+    rootHash: rootHash,
     repositoryUrl: repositoryUrl,
     canOneClick: repositoryUrl !== "",
     repositoryRejected: repositoryRejected,
@@ -941,6 +973,26 @@ export function installTarget(u, verdict, platform) {
     releasePage: linkUrl(rel && rel.page),
     platformFiles: matched,
     hasOtherPlatformFiles: allLgx.length > 0 && matched.length === 0,
+  };
+}
+
+/** The "What should open" comparison block for a one-click `installTarget`, or null.
+ *  Uses only fields the listing carries; empty fields are omitted by the view. */
+export function installExpect(target) {
+  if (!target || !target.canOneClick) return null;
+  const mod = target.module ? clean(target.module) : "";
+  const ver = target.version ? versionText(target.version) : "";
+  const app = mod && ver ? `${mod} ${ver}` : mod;
+  const repo = target.repositoryUrl ? String(target.repositoryUrl) : "";
+  const rootFull = target.rootHash ? clean(target.rootHash) : "";
+  return {
+    title: "What should open",
+    app: app,
+    repository: repo ? clean(repo) : "",
+    repositoryCopy: repo,
+    rootShort: rootFull ? shortId(rootFull) : "",
+    rootFull: rootFull,
+    note: "App Manager should show this app and version from this repository. If it shows another publisher or version, don't install.",
   };
 }
 

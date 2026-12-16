@@ -114,6 +114,7 @@ void RegistryBrowserBackend::requestInstall(QString requestId, QString name, QSt
     QVariantMap params;
     params.insert(QStringLiteral("name"), name);
     params.insert(QStringLiteral("repositoryUrl"), repo);
+    // Once App Manager's apps.install declares version and rootHash pins, add them to params here.
     askIntent(requestId, QStringLiteral("apps.install"), params);
 }
 

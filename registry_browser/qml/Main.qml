@@ -510,6 +510,8 @@ Item {
         }
         var reqId = nextIntentId()
         pendingIntents[reqId] = done
+        // App Manager 1.0.0 declares apps.install {name, repositoryUrl} only; once it
+        // accepts pins, pass target.version and target.rootHash alongside them here.
         root.backend.requestInstall(reqId, target.module, target.repositoryUrl)
     }
     function openRepoSettings() {
@@ -845,6 +847,99 @@ Item {
         spacing: 3
         Text { textFormat: Text.PlainText; text: parent.label; color: root.ink; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold }
         Text { textFormat: Text.PlainText; visible: parent.help !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; text: parent.help; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
+    }
+
+    /// What should open in App Manager for a one-click listing, so the person can compare
+    /// App Manager's page and Basecamp's install dialog against what this listing names.
+    component InstallExpect: Rectangle {
+        id: expectBox
+        objectName: "registry.installExpect"
+        property var target: null
+        readonly property var expect: Logic.installExpect(target)
+        implicitHeight: expectCol.implicitHeight + 16
+        radius: 6
+        color: root.card
+        border.color: root.line
+        ColumnLayout {
+            id: expectCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 8
+            spacing: 4
+            Text { textFormat: Text.PlainText
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: expectBox.expect ? expectBox.expect.title : ""
+                color: root.ink
+                font.family: root.sans
+                font.pixelSize: root.px(13)
+                font.weight: Font.DemiBold
+            }
+            Row2 {
+                visible: !!(expectBox.expect && expectBox.expect.app !== "")
+                key: "App"
+                value: expectBox.expect ? expectBox.expect.app : ""
+                monospace: true
+            }
+            GridLayout {
+                visible: !!(expectBox.expect && expectBox.expect.repository !== "")
+                Layout.fillWidth: true
+                columns: root.narrow ? 1 : 2
+                columnSpacing: 12
+                rowSpacing: 1
+                Text { textFormat: Text.PlainText; text: "Repository"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); Layout.preferredWidth: root.narrow ? -1 : 120; Layout.alignment: Qt.AlignTop }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { textFormat: Text.PlainText
+                        Layout.fillWidth: true
+                        wrapMode: Text.WrapAnywhere
+                        text: expectBox.expect ? expectBox.expect.repository : ""
+                        color: root.ink
+                        font.family: root.mono
+                        font.pixelSize: root.px(12)
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Action { label: "Copy"; onPressed: root.copyText(expectBox.expect ? expectBox.expect.repositoryCopy : "", "detail-install") }
+                    }
+                }
+            }
+            GridLayout {
+                visible: !!(expectBox.expect && expectBox.expect.rootShort !== "")
+                Layout.fillWidth: true
+                columns: root.narrow ? 1 : 2
+                columnSpacing: 12
+                rowSpacing: 1
+                Text { textFormat: Text.PlainText; text: "File root"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13); Layout.preferredWidth: root.narrow ? -1 : 120; Layout.alignment: Qt.AlignTop }
+                Flow {
+                    id: expectRootFlow
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text { textFormat: Text.PlainText
+                        width: Math.min(implicitWidth, expectRootFlow.width)
+                        height: 34
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                        text: expectBox.expect ? expectBox.expect.rootShort : ""
+                        color: root.ink
+                        font.family: root.mono
+                        font.pixelSize: root.px(13)
+                    }
+                    Action { label: "Copy"; onPressed: root.copyText(expectBox.expect ? expectBox.expect.rootFull : "", "detail-install") }
+                }
+            }
+            Text { textFormat: Text.PlainText
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: expectBox.expect ? expectBox.expect.note : ""
+                color: root.dim
+                font.family: root.sans
+                font.pixelSize: root.px(12)
+            }
+        }
     }
 
     // ── Screen ──────────────────────────────────────────────────────────
@@ -1262,6 +1357,11 @@ Item {
                             implicitHeight: installCol.implicitHeight + 16
                             radius: 6; color: root.slate
                             border.color: detail.install && detail.install.mismatch ? root.alarm : root.line
+                            readonly property bool installOpened: !!(root.installResult && root.installResult.tone === "good")
+                            Component {
+                                id: installExpectComponent
+                                InstallExpect { target: detail.install }
+                            }
                             ColumnLayout {
                                 id: installCol
                                 anchors.fill: parent; anchors.margins: 8; spacing: 6
@@ -1289,6 +1389,14 @@ Item {
                                     Layout.fillWidth: true; wrapMode: Text.Wrap
                                     text: "The listing's repository address is not a public https:// URL and was ignored."
                                     color: root.brass; font.family: root.sans; font.pixelSize: root.px(12)
+                                }
+                                Loader {
+                                    readonly property bool activeHere: !!(detail.install && detail.install.canOneClick && !installCard.installOpened)
+                                    active: activeHere
+                                    visible: activeHere
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: item ? item.implicitHeight : 0
+                                    sourceComponent: installExpectComponent
                                 }
                                 Flow {
                                     visible: !!(detail.install && detail.install.canOneClick)
@@ -1319,6 +1427,14 @@ Item {
                                         color: root.installResult && root.installResult.tone ? root.toneColor(root.installResult.tone) : root.dim
                                         font.family: root.sans; font.pixelSize: root.px(13)
                                         font.weight: root.installResult && (root.installResult.tone === "good" || root.installResult.tone === "bad") ? Font.DemiBold : Font.Normal
+                                    }
+                                    Loader {
+                                        readonly property bool activeHere: !!(detail.install && detail.install.canOneClick && installCard.installOpened)
+                                        active: activeHere
+                                        visible: activeHere
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: item ? item.implicitHeight : 0
+                                        sourceComponent: installExpectComponent
                                     }
                                     Text { textFormat: Text.PlainText
                                         visible: !!(root.installResult && root.installResult.showRepoUrl && detail.install && detail.install.repositoryUrl)

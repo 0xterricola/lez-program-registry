@@ -7,7 +7,7 @@ import { programSectionNote, requestLines, clean, requestTitle, shortId, answer,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
   CLAIM_ISSUE_URL, INSTALL_URL, WALLET_URL, openableUrl, wantsAllPages, listStatus, emptyText,
-  safeCatalogUrl, platformFiles, installTarget, installOutcome, manageReposOutcome, openPackagesOutcome,
+  safeCatalogUrl, platformFiles, installTarget, installExpect, installOutcome, manageReposOutcome, openPackagesOutcome,
   appListingBadge, programAppListings } from "./qml/logic.mjs";
 
 let failures = 0;
@@ -397,6 +397,8 @@ const uVestNoDesc = unified({
 });
 check("installTarget app with descriptor: null and app tag shows card without one-click", installTarget(uVestNoDesc, null, "darwin-arm64"), {
   module: "vesting_ui",
+  version: "",
+  rootHash: "",
   repositoryUrl: "",
   canOneClick: false,
   repositoryRejected: false,
@@ -597,6 +599,158 @@ check("openPackagesOutcome ok and error", [
   "good",
   { tone: "warn", text: "Could not open Package Manager (unavailable). Open Package Manager from Basecamp's sidebar." },
 ]);
+// Job 4: "What should open" comparison block + pin-ready version/rootHash on installTarget.
+{
+  const appRoot = "a1b2c3d4" + "00".repeat(24) + "e5f60708";
+  const siblingRoot = "11".repeat(32);
+  const uMerged = unified({
+    address: "A1LF5Yx1tkWSBuiw99ULvixrWKzw7fPMUH1P4y62JPTE",
+    module: "vesting_ui",
+    version: "0.10.0",
+    is_pure_app: true,
+    entry: { name: "vesting_ui", version: "0.10.0", tags: ["app"] },
+    descriptor: {
+      module: "vesting_ui",
+      catalog: vestCatalog,
+      release: {
+        version: "0.11.1",
+        files: [
+          { file: "vesting-0.10.2.lgx", module: "vesting", sha256: "bb", root: siblingRoot },
+          { file: "vesting_ui-0.11.1.lgx", module: "vesting_ui", sha256: "aa", root: appRoot },
+        ],
+      },
+    },
+  });
+  const tMerged = installTarget(uMerged, null, "darwin-arm64");
+  check("job 4: installTarget returns release version and app-own rootHash (ignoring sibling module)", [
+    tMerged.version,
+    tMerged.rootHash,
+  ], ["0.11.1", appRoot]);
+
+  // Platform-specific release files pick the host platform's root for descriptor.module.
+  check("job 4: installTarget picks platform-matching rootHash for descriptor.module", [
+    installTarget(uVest, null, "darwin-arm64").rootHash,
+    installTarget(uVest, null, "linux-amd64").rootHash,
+    installTarget(uVest, null, "linux-arm64").rootHash,
+  ], ["r1", "r3", "r5"]);
+
+  // Falls back to entry version when release.version is missing, and leaves version/rootHash empty when absent.
+  const uEntryVerOnly = unified({
+    address: "E_ENTRY_VER",
+    module: "vesting_ui",
+    is_pure_app: true,
+    entry: { name: "vesting_ui", version: "0.9.0", tags: ["app"] },
+    descriptor: {
+      module: "vesting_ui",
+      catalog: vestCatalog,
+      release: { files: [{ file: "vesting-0.9.0.lgx", module: "vesting", sha256: "bb", root: siblingRoot }] },
+    },
+  });
+  const tEntryVer = installTarget(uEntryVerOnly, null, "darwin-arm64");
+  check("job 4: installTarget falls back to entry version and omits rootHash when app's own file is absent", [
+    tEntryVer.version,
+    tEntryVer.rootHash,
+  ], ["0.9.0", ""]);
+
+  // Ignores files without module, all-zero root, and descriptors naming another module.
+  const uNoModFile = unified({
+    address: "E_NOMOD",
+    module: "vesting_ui",
+    is_pure_app: true,
+    entry: { name: "vesting_ui", tags: ["app"] },
+    descriptor: {
+      module: "vesting_ui",
+      catalog: vestCatalog,
+      release: {
+        version: "1.0.0",
+        files: [
+          { file: "vesting_ui-1.0.0.lgx", sha256: "aa", root: appRoot },
+          { file: "vesting_ui-1.0.0-zero.lgx", module: "vesting_ui", sha256: "aa", root: "00".repeat(32) },
+        ],
+      },
+    },
+  });
+  const uOtherDescMod = unified({
+    address: "E_OTHERMOD",
+    module: "vesting_ui",
+    is_pure_app: true,
+    entry: { name: "vesting_ui", tags: ["app"] },
+    descriptor: {
+      module: "other_ui",
+      catalog: vestCatalog,
+      release: {
+        version: "1.0.0",
+        files: [{ file: "other_ui-1.0.0.lgx", module: "other_ui", sha256: "aa", root: appRoot }],
+      },
+    },
+  });
+  check("job 4: installTarget ignores untagged files, zero root, and mismatched descriptor.module", [
+    installTarget(uNoModFile, null, "darwin-arm64").rootHash,
+    installTarget(uOtherDescMod, null, "darwin-arm64").rootHash,
+  ], ["", ""]);
+
+  // installExpect builds the "What should open" block for canOneClick targets only.
+  check("job 4: installExpect is null when not canOneClick", [
+    installExpect(null),
+    installExpect(tNoRepo),
+    installExpect(tYayMac),
+  ], [null, null, null]);
+
+  check("job 4: installExpect full fields (name+version, cleaned repo, shortened+full root, warning note)",
+    installExpect(tMerged),
+    {
+      title: "What should open",
+      app: "vesting_ui v0.11.1",
+      repository: vestCatalog,
+      repositoryCopy: vestCatalog,
+      rootShort: "a1b2…0708",
+      rootFull: appRoot,
+      note: "App Manager should show this app and version from this repository. If it shows another publisher or version, don't install.",
+    });
+
+  // Missing version and missing rootHash leave those parts out cleanly.
+  const uMinCatalog = unified({
+    address: "E_MIN",
+    module: "vesting_ui",
+    is_pure_app: true,
+    entry: { name: "vesting_ui", tags: ["app"] },
+    descriptor: { module: "vesting_ui", catalog: vestCatalog },
+  });
+  check("job 4: installExpect omits missing version and missing rootHash",
+    installExpect(installTarget(uMinCatalog, null, "darwin-arm64")),
+    {
+      title: "What should open",
+      app: "vesting_ui",
+      repository: vestCatalog,
+      repositoryCopy: vestCatalog,
+      rootShort: "",
+      rootFull: "",
+      note: "App Manager should show this app and version from this repository. If it shows another publisher or version, don't install.",
+    });
+
+  // Hostile bidi/newline text in version or root is cleaned.
+  const uHostile = unified({
+    address: "E_HOSTILE",
+    module: "vesting_ui",
+    is_pure_app: true,
+    entry: { name: "vesting_ui", tags: ["app"] },
+    descriptor: {
+      module: "vesting_ui",
+      catalog: vestCatalog,
+      release: {
+        version: "1.2.3\u202E\nfake",
+        files: [{ file: "vesting_ui.lgx", module: "vesting_ui", root: "abcd\u202Eef0123456789\nzz" }],
+      },
+    },
+  });
+  const eHostile = installExpect(installTarget(uHostile, null, "darwin-arm64"));
+  check("job 4: installExpect cleans hostile version and root", [
+    eHostile.app,
+    eHostile.rootShort,
+    eHostile.rootFull,
+  ], ["vesting_ui v1.2.3⏎fake", "abcd…9⏎zz", "abcdef0123456789⏎zz"]);
+}
+
 // Plan B + Job 2 static checks: Main.qml routes all intents and program_registry calls
 // through its backend replica, never logos.request or logos.callModuleAsync.
 const mainQmlSrc = readFileSync(new URL("qml/Main.qml", import.meta.url), "utf8");
@@ -604,13 +758,29 @@ const backendCppSrc = readFileSync(new URL("src/RegistryBrowserBackend.cpp", imp
 const labelQmlSrc = readFileSync(new URL("qml/RegistryLabel.qml", import.meta.url), "utf8");
 check("qml/Main.qml uses backend replica, never logos.request", /\blogos\.request\b/.test(mainQmlSrc), false);
 check("qml/Main.qml routes program_registry through backend, never logos.callModuleAsync", /\blogos\.callModuleAsync\b/.test(mainQmlSrc), false);
-check("qml/Main.qml keeps Basecamp test object names",
-  ["registry.root", "registry.installCard", "registry.install", "registry.installResult"]
+check("qml/Main.qml keeps Basecamp test object names (including registry.installExpect)",
+  ["registry.root", "registry.installCard", "registry.install", "registry.installResult", "registry.installExpect"]
     .every((name) => mainQmlSrc.includes(`objectName: "${name}"`)), true);
 check("fix 1: Main.qml requestInstall requires repositoryUrl and canOneClick",
   /function requestInstall\(target\)\s*\{\s*if \([^)]*!target\.canOneClick[^)]*!target\.repositoryUrl/.test(mainQmlSrc), true);
 check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl before apps.install",
   /void RegistryBrowserBackend::requestInstall[\s\S]*?repo\.isEmpty\(\)[\s\S]*?bad_request[\s\S]*?askIntent\(requestId,\s*QStringLiteral\("apps\.install"\)/.test(backendCppSrc), true);
+{
+  const reqBody = (backendCppSrc.match(/void RegistryBrowserBackend::requestInstall[\s\S]*?\n\}/) || [""])[0];
+  const inserted = [...reqBody.matchAll(/params\.insert\s*\(\s*QStringLiteral\(\s*"([^"]+)"\s*\)/g)].map((m) => m[1]);
+  check("job 4: RegistryBrowserBackend::requestInstall sends only name and repositoryUrl (no extra pin params yet)", inserted, ["name", "repositoryUrl"]);
+  check("job 4: requestInstall comments note where version/rootHash pins go once App Manager accepts them", [
+    /version[\s\S]*rootHash/.test(reqBody),
+    /function requestInstall\(target\)[\s\S]*?target\.version[\s\S]*?target\.rootHash[\s\S]*?root\.backend\.requestInstall\(reqId,\s*target\.module,\s*target\.repositoryUrl\)/.test(mainQmlSrc),
+  ], [true, true]);
+  const installCardSrc = (mainQmlSrc.match(/objectName:\s*"registry\.installCard"[\s\S]*?NoticeText\s*\{\s*at:\s*"detail-install"\s*\}/) || [""])[0];
+  const upperExpect = installCardSrc.indexOf("!installCard.installOpened");
+  const installBtn = installCardSrc.indexOf('objectName: "registry.install"');
+  const installRes = installCardSrc.indexOf('objectName: "registry.installResult"');
+  const lowerExpect = installCardSrc.indexOf("&& installCard.installOpened");
+  check("job 4: installExpect renders above install button before opening and under installResult after opening",
+    upperExpect > 0 && upperExpect < installBtn && installBtn < installRes && installRes < lowerExpect, true);
+}
 
 {
   // Parse the backend allowlist from RegistryBrowserBackend.cpp.
