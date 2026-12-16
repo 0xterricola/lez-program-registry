@@ -2,12 +2,14 @@
 #include <QVariantMap>
 
 // What the Program Registry view asks of its backend (`registry_browser_backend`).
-// All chain, LNS and Storage work stays on `program_registry`; this backend only
-// forwards click-triggered Basecamp intents through `intents_module` and returns
-// each `{ok, data, error}` answer to QML.
+// All chain, LNS and Storage work stays on `program_registry`; this backend
+// forwards allowlisted `program_registry` calls over `logos::LpClient` and
+// forwards click-triggered Basecamp intents through `intents_module`, returning
+// each answer to QML.
 class RegistryBrowser
 {
-    // True once onContextReady() has bound intents_module.
+    // True once onContextReady() has initialized the program_registry client
+    // and bound intents_module.
     PROP(bool ready=false READONLY)
 
     // Each slot starts one request immediately through intents_module (within
@@ -18,5 +20,10 @@ class RegistryBrowser
     SLOT(void openPackages(QString requestId))
     SLOT(void launchApp(QString requestId, QString app))
 
+    // Generic forwarding slot for allowlisted `program_registry` methods.
+    // `argsJson` is a JSON array; answers once via registryReplied(requestId, reply).
+    SLOT(void callRegistry(QString requestId, QString method, QString argsJson, int timeoutMs))
+
     SIGNAL(intentFinished(QString requestId, bool ok, QVariantMap data, QString error))
+    SIGNAL(registryReplied(QString requestId, QString reply))
 }

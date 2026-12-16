@@ -54,12 +54,17 @@ Item {
             navNotice = null
         }
     }
-    // Intent bridge through our own backend (`registry_browser_backend` -> `intents_module`).
+    // Backend bridge (`registry_browser_backend`): carries all program_registry calls
+    // (via logos::LpClient) and click-triggered Basecamp intents (via intents_module).
     readonly property string moduleName: "registry_browser"
     property var backend: typeof logos !== "undefined" && !!logos && typeof logos.module === "function" ? logos.module(moduleName) : null
+    property bool replicaValid: !!backend && (typeof backend.callRegistry === "function" || (typeof logos !== "undefined" && !!logos && typeof logos.isViewModuleReady === "function" && logos.isViewModuleReady(moduleName)))
     readonly property string hostPlatform: config && config.platform ? String(config.platform) : (Qt.platform.os === "osx" ? "darwin-arm64" : "")
     property int intentSeq: 0
     property var pendingIntents: ({})
+    property int registrySeq: 0
+    property var pendingRegistry: ({})
+    property int pendingRegistryCount: 0
     property int installGen: 0
     property bool installBusy: false
     property var installResult: null   // null, {state: "opening"}, or Logic.installOutcome(...)
@@ -115,7 +120,7 @@ Item {
     readonly property int listWidth: Math.round(Math.max(300, Math.min(420, (width - 40) * 0.4)))
     function back() { selected = null; adding = false; change = null; addSheet = false; if (noticeWhere !== "top" && noticeWhere !== "list") notice = "" }
 
-    readonly property bool bridgeReady: typeof logos !== "undefined" && !!logos && !!logos.callModuleAsync
+    readonly property bool bridgeReady: !!backend && replicaValid && backend.ready === true && typeof backend.callRegistry === "function"
 
     // ── Look (the Names app's tokens) ───────────────────────────────────
     readonly property color slate: Theme.palette.background
@@ -133,25 +138,79 @@ Item {
     readonly property string mono: "Menlo"
 
     // ── The module ──────────────────────────────────────────────────────
-    /// Asks program_registry; exactly one of done(value) and failed(message, code) runs, later.
+    function nextRegistryId() {
+        registrySeq++
+        return "p" + registrySeq
+    }
+    function handleRegistryReplied(requestId, reply) {
+        var entry = pendingRegistry[requestId]
+        if (!entry) return
+        delete pendingRegistry[requestId]
+        pendingRegistryCount = Math.max(0, pendingRegistryCount - 1)
+        entry.cb(reply)
+    }
+    function checkRegistryTimeouts() {
+        var now = Date.now()
+        var expired = []
+        var keys = Object.keys(pendingRegistry)
+        for (var i = 0; i < keys.length; i++) {
+            var id = keys[i]
+            var entry = pendingRegistry[id]
+            if (entry && now >= entry.deadline) {
+                delete pendingRegistry[id]
+                pendingRegistryCount = Math.max(0, pendingRegistryCount - 1)
+                expired.push(entry.cb)
+            }
+        }
+        for (var j = 0; j < expired.length; j++) expired[j]("")
+    }
+    Timer {
+        id: registryTimeoutTimer
+        interval: 500
+        repeat: true
+        running: root.pendingRegistryCount > 0
+        onTriggered: root.checkRegistryTimeouts()
+    }
+    function callRegistryRaw(method, args, callback, patience) {
+        var ms = patience || 20000
+        var reqId = nextRegistryId()
+        pendingRegistry[reqId] = { cb: callback, deadline: Date.now() + ms + 3000 }
+        pendingRegistryCount++
+        root.backend.callRegistry(reqId, method, JSON.stringify(args || []), ms)
+    }
+    // Adapter so the reusable RegistryLabel preview also goes through our backend.
+    QtObject {
+        id: labelBridge
+        function callModuleAsync(module, method, args, callback, timeout) {
+            if (module !== "program_registry" || !root.bridgeReady) {
+                Qt.callLater(function() { callback("") })
+                return
+            }
+            root.callRegistryRaw(method, args, callback, timeout)
+        }
+    }
+    /// Asks program_registry through our backend; exactly one of done(value) and
+    /// failed(message, code) runs, later.
     function ask(method, args, done, failed, patience) {
         if (!bridgeReady) {
             Qt.callLater(function() { failed("This screen needs to run inside Basecamp.", "no_bridge") })
             return
         }
-        logos.callModuleAsync("program_registry", method, args, function(reply) {
+        callRegistryRaw(method, args, function(reply) {
             var a = Logic.answer(reply)
             if (a.ok) done(a.value)
             else failed(a.error, a.code)
-        }, patience || 20000)
+        }, patience)
     }
 
     function loadConfig() {
+        problem = ""
+        loading = true
         ask("config_get", [], function(v) {
             config = v
             if (v.registry) loadList(false)
-            else { settingsOpen = true; problem = "No registry is set: see Settings." }
-        }, function(e) { problem = e })
+            else { loading = false; settingsOpen = true; problem = "No registry is set: see Settings." }
+        }, function(e) { loading = false; problem = e })
     }
 
 
@@ -412,10 +471,20 @@ Item {
         cb({ ok: !!ok, data: data || {}, error: String(error || "") })
     }
     Connections {
-        target: root.backend
+        target: typeof logos !== "undefined" ? logos : null
+        ignoreUnknownSignals: true
+        function onViewModuleReadyChanged(name, ok) {
+            if (name === root.moduleName) root.replicaValid = !!ok
+        }
+    }
+    Connections {
+        target: root.replicaValid ? root.backend : null
         ignoreUnknownSignals: true
         function onIntentFinished(requestId, ok, data, error) {
             root.handleIntentFinished(requestId, ok, data, error)
+        }
+        function onRegistryReplied(requestId, reply) {
+            root.handleRegistryReplied(requestId, reply)
         }
     }
     /// Asks App Manager to show an app via `registry_browser_backend` -> `intents_module`.
@@ -558,7 +627,21 @@ Item {
     }
     Timer { interval: 5000; running: root.bridgeReady; repeat: true; triggeredOnStart: true; onTriggered: root.loadRequests() }
 
-    Component.onCompleted: loadConfig()
+    onBridgeReadyChanged: {
+        if (bridgeReady) {
+            bridgeWaitTimer.stop()
+            if (!config && !loading) loadConfig()
+        }
+    }
+    Timer {
+        id: bridgeWaitTimer
+        interval: 5000
+        onTriggered: if (!root.bridgeReady && !root.config) root.loadConfig()
+    }
+    Component.onCompleted: {
+        if (bridgeReady || !backend) loadConfig()
+        else bridgeWaitTimer.start()
+    }
 
     // ── Controls ────────────────────────────────────────────────────────
     component Action: Rectangle {
@@ -986,7 +1069,7 @@ Item {
                         }
                     }
                     Action { visible: root.next !== "" && !root.loading && (root.unifiedOk || root.query === ""); label: "More"; onPressed: root.loadList(true) }
-                    Action { visible: !root.loading && root.problem !== ""; label: "Retry"; onPressed: root.loadList(false) }
+                    Action { visible: !root.loading && root.problem !== ""; label: "Retry"; onPressed: root.config ? root.loadList(false) : root.loadConfig() }
                 }
             }
 
@@ -1512,7 +1595,7 @@ Item {
                             Layout.topMargin: 8
                             Text { textFormat: Text.PlainText; text: "As other apps show it:"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
                             RegistryLabel {
-                                bridge: root.bridgeReady ? logos : null
+                                bridge: root.bridgeReady ? labelBridge : null
                                 programId: detail.e ? detail.e.program : ""
                                 pixelSize: root.px(13)
                                 fontFamily: root.sans

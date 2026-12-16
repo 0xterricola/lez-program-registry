@@ -349,8 +349,9 @@ fn reply_coded(r: Result<Value, writes::Failure>) -> String {
 /// **What this trusts:** Basecamp names each app's credential after the package name the
 /// package chose for itself. Until the module can check `registry_browser`'s publisher (the
 /// LNS app checks, docs/APPS.md, once their root recomputation lands), any package that calls
-/// itself `registry_browser` and gets installed in its place is trusted the same way.
-const TRUSTED_APPS: &[&str] = &["registry_browser"];
+/// itself `registry_browser` (or its backend module `registry_browser_backend`, which Basecamp
+/// restricts to `registry_browser`) and gets installed in its place is trusted the same way.
+const TRUSTED_APPS: &[&str] = &["registry_browser", "registry_browser_backend"];
 
 /// Told once settings from our rc3 test chain were dropped on load.
 const MOVED_NOTE: &str = "Moved to the LEZ testnet (v0.4.1). Settings for our earlier test network were cleared.";
@@ -2274,6 +2275,7 @@ mod tests {
         use logos_rust_sdk::LogosCaller;
         assert!(trusted(&LogosCaller::HostAnchor));
         assert!(trusted(&app("registry_browser")));
+        assert!(trusted(&app("registry_browser_backend")));
         assert!(!trusted(&app("names_ui")), "the Names Wallet only reads");
         assert!(!trusted(&app("evil_ui")));
         assert!(!trusted(&LogosCaller::Unknown));

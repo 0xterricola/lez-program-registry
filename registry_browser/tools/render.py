@@ -32,14 +32,33 @@ BRIDGE = r"""
     property var recorded: %(answers)s
     property bool absent: %(absent)s
     property var atShot: null          // a scenario's last step, run just before the picture
-    property var logos: QtObject {
-        function callModuleAsync(module, method, args, callback, timeout) {
-            if (root.absent) { Qt.callLater(function() { callback("") }); return }
-            var key = method + " " + JSON.stringify(args)
+    QtObject {
+        id: mockBackend
+        property bool ready: true
+        signal registryReplied(string requestId, string reply)
+        signal intentFinished(string requestId, bool ok, var data, string error)
+        function callRegistry(requestId, method, argsJson, timeoutMs) {
+            if (root.absent) { Qt.callLater(function() { mockBackend.registryReplied(requestId, "") }); return }
+            var key = method + " " + argsJson
             var reply = root.recorded[key] !== undefined ? root.recorded[key] : root.recorded[method]
             if (reply === undefined) { console.log("unrecorded call: " + key); return }
-            Qt.callLater(function() { callback(reply) })
+            Qt.callLater(function() { mockBackend.registryReplied(requestId, reply) })
         }
+        function requestInstall(requestId, name, repositoryUrl) {
+            Qt.callLater(function() { mockBackend.intentFinished(requestId, false, ({}), "unavailable") })
+        }
+        function manageRepositories(requestId) {
+            Qt.callLater(function() { mockBackend.intentFinished(requestId, false, ({}), "unavailable") })
+        }
+        function openPackages(requestId) {
+            Qt.callLater(function() { mockBackend.intentFinished(requestId, false, ({}), "unavailable") })
+        }
+        function launchApp(requestId, app) {
+            Qt.callLater(function() { mockBackend.intentFinished(requestId, false, ({}), "unavailable") })
+        }
+    }
+    property var logos: QtObject {
+        function module(name) { return name === "registry_browser" ? mockBackend : null }
     }
     function byModule(name) { var a = root.items.filter(function(u) { return u.module === name }); return a.length ? a[0] : null }
     /// The width probe: what is drawn past the window's right edge.

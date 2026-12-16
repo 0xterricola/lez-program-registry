@@ -462,9 +462,49 @@ check("openPackagesOutcome ok and error", [
   "good",
   { tone: "warn", text: "Could not open Package Manager (unavailable). Open Package Manager from Basecamp's sidebar." },
 ]);
-// Plan B check: Main.qml routes all intents through its backend replica, never logos.request.
+// Plan B + Job 2 static checks: Main.qml routes all intents and program_registry calls
+// through its backend replica, never logos.request or logos.callModuleAsync.
 const mainQmlSrc = readFileSync(new URL("qml/Main.qml", import.meta.url), "utf8");
+const backendCppSrc = readFileSync(new URL("src/RegistryBrowserBackend.cpp", import.meta.url), "utf8");
+const labelQmlSrc = readFileSync(new URL("qml/RegistryLabel.qml", import.meta.url), "utf8");
 check("qml/Main.qml uses backend replica, never logos.request", /\blogos\.request\b/.test(mainQmlSrc), false);
+check("qml/Main.qml routes program_registry through backend, never logos.callModuleAsync", /\blogos\.callModuleAsync\b/.test(mainQmlSrc), false);
+check("qml/Main.qml keeps Basecamp test object names",
+  ["registry.root", "registry.installCard", "registry.install", "registry.installResult"]
+    .every((name) => mainQmlSrc.includes(`objectName: "${name}"`)), true);
+
+{
+  // Parse the backend allowlist from RegistryBrowserBackend.cpp.
+  const block = backendCppSrc.match(/kAllowedMethods\s*=\s*\{([\s\S]*?)\};/);
+  const allowed = new Set(block ? [...block[1].matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]) : []);
+  check("backend allowlist parsed from RegistryBrowserBackend.cpp", allowed.size >= 15, true);
+  check("backend allowlist does not expose host-only config_set", allowed.has("config_set"), false);
+
+  // Collect every program_registry method Main.qml asks for (direct ask("..."),
+  // ternary ask(cond ? "..." : "..."), prepare("..."), and RegistryLabel.qml).
+  const asked = new Set();
+  const unaccounted = [];
+  for (const m of mainQmlSrc.matchAll(/(?<!function\s)(?<![A-Za-z0-9_.])ask\s*\(([^,\n]+)/g)) {
+    const firstArg = m[1].trim();
+    const lits = [...firstArg.matchAll(/"([a-z0-9_]+)"/g)].map((x) => x[1]);
+    if (lits.length > 0) {
+      for (const name of lits) asked.add(name);
+    } else if (firstArg !== "method") {
+      unaccounted.push(firstArg);
+    }
+  }
+  for (const m of mainQmlSrc.matchAll(/(?<!function\s)\bprepare\s*\(\s*"([a-z0-9_]+)"/g)) {
+    asked.add(m[1]);
+  }
+  for (const m of labelQmlSrc.matchAll(/callModuleAsync\s*\(\s*"program_registry"\s*,\s*"([a-z0-9_]+)"/g)) {
+    asked.add(m[1]);
+  }
+  const missing = [...asked].filter((name) => !allowed.has(name)).sort();
+  const extra = [...allowed].filter((name) => !asked.has(name)).sort();
+  check("qml/Main.qml has no unaccounted dynamic ask() method expressions", unaccounted, []);
+  check("every method Main.qml asks for is in RegistryBrowserBackend allowlist", missing, []);
+  check("RegistryBrowserBackend allowlist has no unused methods", extra, []);
+}
 
 console.log(failures ? `${failures} FAILED` : "all ok");
 process.exit(failures ? 1 : 0);

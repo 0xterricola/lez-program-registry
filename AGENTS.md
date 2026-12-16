@@ -104,13 +104,17 @@ of program (`docs/CYCLES.md`).
   with `registry_browser/tools/render.py`, which also probes every item for running past the
   window's right edge, from answers built by `tools/answers_from_list.py` out of a read-only
   `lezreg --network testnet list --json`): `program_registry` 0.5.2 reports `"platform"` in
-  `config_get` (`darwin-arm64`, `linux-amd64`, `linux-arm64`, or `""`) and uses hash-checked git
+  `config_get` (`darwin-arm64`, `linux-amd64`, `linux-arm64`, or `""`), trusts both
+  `registry_browser` and `registry_browser_backend` in `TRUSTED_APPS`, and uses hash-checked git
   fallback (`idl::fetch_entry_idl`) in `list_unified`, `check_app`, and `get_idl` when no local
   Storage HTTP node runs. `registry_browser` 0.4.0 ships a C++ backend (`registry_browser_backend`,
-  `"backend": "module"`) that forwards click-triggered `apps.install`,
-  `basecamp.repositories.manage`, `basecamp.packages.open`, and `basecamp.apps.launch` through
-  `intents_module` (`logos.bind_intents("intents_module")`, never through `program_registry` or
-  QML `logos.request`) and returns `{ok, data, error}` to QML; app listings show an Install in
+  `"backend": "module"`) that carries every `program_registry` call from the screen over
+  `logos::LpClient("program_registry", moduleName())` (`callRegistry` / `registryReplied` with an
+  allowlist of the 19 methods `Main.qml` uses; never QML `logos.callModuleAsync`) and forwards
+  click-triggered `apps.install`, `basecamp.repositories.manage`, `basecamp.packages.open`, and
+  `basecamp.apps.launch` through `intents_module` (`logos.bind_intents("intents_module")`, never
+  through `program_registry` or QML `logos.request`), returning `{ok, data, error}` to QML; app
+  listings show an Install in
   Basecamp card (disabled on `mismatch`, `https://`-only `catalog` URL validation, and a manual
   platform-filtered `.lgx` + `sha256` fallback when no `catalog` is listed). `check_app` fetches
   an app's `metadata.json` and release
