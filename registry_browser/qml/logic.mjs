@@ -691,6 +691,22 @@ export function matchesQuery(u, query) {
 
 /** The visible list: when a query is on, filtered by `rankQuery(u, query) > 0` and ordered by
  *  score (highest first, then newest). */
+/** The filter pills, applied in the app over the list it already read (no module call per click):
+ *  the same rules as the module's filters. Mine with no account shows nothing. */
+export function filterItems(items, filter, account) {
+  const arr = list(items);
+  const key = FILTERS.some((f) => f.key === filter) ? filter : "all";
+  if (key === "verified") return arr.filter((u) => !!(u && u.isVerified));
+  if (key === "has_program") return arr.filter((u) => !!(u && u.hasProgram));
+  if (key === "installable") return arr.filter((u) => !!(u && u.isInstallable));
+  if (key === "mine") {
+    const a = accountText(account);
+    if (!a) return [];
+    return arr.filter((u) => !!u && (u.author === a || !!(u.entry && (u.entry.author === a || u.entry.registrant === a))));
+  }
+  return arr;
+}
+
 export function shownItems(items, query, unifiedOk) {
   const arr = list(items);
   if (!unifiedOk) return arr;

@@ -35,7 +35,7 @@ Item {
     // false once the module turned out to be older than list_unified: then the plain list
     // (list_entries / search_name) is shown, as before.
     property bool unifiedOk: true
-    readonly property var shown: Logic.shownItems(items, root.query, root.unifiedOk)
+    readonly property var shown: Logic.shownItems(root.unifiedOk ? Logic.filterItems(items, root.filter, root.myAccount) : items, root.query, root.unifiedOk)
     property bool loading: false
     property string problem: ""        // why the list could not be read
     property var selected: null        // the listed row open on the right
@@ -283,7 +283,8 @@ Item {
         loading = true
         problem = ""
         if (!unifiedOk) { loadLegacy(more); return }
-        var o = Logic.listOptions(filter, cursor, myAccount)
+        // Always the whole list: the pills and search narrow it in the app, without a module call.
+        var o = Logic.listOptions("all", cursor, myAccount)
         if (!o.ok) { loading = false; problem = o.error; if (!more) { items = []; next = ""; total = 0 } return }
         ask("list_unified", [JSON.stringify(o.options)], function(v) {
             if (gen !== root.listGen) return
@@ -331,7 +332,7 @@ Item {
         var gen = listGen
         var remaining = loadedRawCount - lnsRawDone
         var batchLimit = Math.min(Logic.LNS_BATCH_SIZE, Math.max(1, remaining))
-        var o = Logic.listOptions(filter, lnsCursor, myAccount, { check_lns: true, limit: batchLimit })
+        var o = Logic.listOptions("all", lnsCursor, myAccount, { check_lns: true, limit: batchLimit })
         if (!o.ok) { lnsActive = false; return }
         var sentCursor = lnsCursor
         lnsInFlight = true
@@ -388,9 +389,10 @@ Item {
         }, function(e) { problem = e; loading = false })
     }
 
-    /// While a search or filter is on, the rest of the registry is read page by page.
+    /// The rest of the registry is read page by page after the first page shows, so the pills
+    /// and search narrow the whole list at once.
     function readRest() {
-        if (unifiedOk && Logic.wantsAllPages(query, filter) && next !== "" && !loading && pagesRead < maxPages) loadList(true)
+        if (unifiedOk && next !== "" && !loading && pagesRead < maxPages) loadList(true)
     }
     onQueryChanged: readRest()
 
@@ -402,12 +404,11 @@ Item {
     }
 
     function setFilter(key) {
+        // The pills narrow the list already read: no module call, no wait.
+        if (!unifiedOk) { filter = key; return }
         filter = key
         openGen++
         selected = null
-        // No old list under "Reading the registry…": the pill shows what it found, or nothing.
-        items = []; next = ""; total = 0
-        loadList(false)
     }
 
     function open(u) {
@@ -1168,8 +1169,8 @@ Item {
             spacing: 8
             Field { id: mineField; Layout.fillWidth: true; monospace: true; text: root.myAccount
                     placeholder: "your account (the one your lezreg wallet signs with)"
-                    onAccepted: { root.myAccount = text.trim(); root.loadList(false) } }
-            Action { label: "Show mine"; onPressed: { root.myAccount = mineField.text.trim(); root.loadList(false) } }
+                    onAccepted: root.myAccount = text.trim() }
+            Action { label: "Show mine"; onPressed: root.myAccount = mineField.text.trim() }
         }
 
         // Requests from other apps: in their own scroll area, so long ones can't push the

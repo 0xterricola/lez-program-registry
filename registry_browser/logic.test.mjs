@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 // Checks the browser's own logic (qml/logic.mjs, which qml/Main.qml imports) without a QML
 // engine. Run with: node registry_browser/logic.test.mjs
 import { programSectionNote, requestLines, clean, requestTitle, shortId, answer, kindOf, kindBadge, freshnessText, idlSummary, labelText, when, changeLines, jobText,
-  FILTERS, LNS_BATCH_SIZE, accountText, listOptions, mergeByAddress, shouldRetryDetail, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, rankQuery, matchesQuery, shownItems, descriptorRows,
+  FILTERS, LNS_BATCH_SIZE, accountText, listOptions, mergeByAddress, shouldRetryDetail, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
@@ -270,6 +270,21 @@ check("metadataUrl", [metadataUrl("https://github.com/jefdiesel/vest"), metadata
 check("guess hint names metadata.json's name field", moduleGuessHint("https://github.com/jefdiesel/vest", "vest").includes(`the "name" field of the repository's metadata.json (https://github.com/jefdiesel/vest/blob/HEAD/metadata.json)`), true);
 check("account help says what the wallet is and how to get one", [/lezreg wallet account new public/.test(ACCOUNT_HELP), /Install/.test(ACCOUNT_HELP), INSTALL_URL.endsWith("#install")], [true, true, true]);
 // The list: a search or filter covers the whole registry.
+{
+  const rows = [
+    { address: "a", isVerified: true, hasProgram: false, isInstallable: true, author: P, entry: { author: P, registrant: P } },
+    { address: "b", isVerified: false, hasProgram: true, isInstallable: false, author: "Other", entry: { author: "Other", registrant: P } },
+    { address: "c", isVerified: false, hasProgram: false, isInstallable: false, author: "Other", entry: { author: "Other", registrant: "Other" } },
+  ];
+  const ids = (xs) => xs.map((u) => u.address);
+  check("filterItems all", ids(filterItems(rows, "all", "")), ["a", "b", "c"]);
+  check("filterItems verified", ids(filterItems(rows, "verified", "")), ["a"]);
+  check("filterItems has_program", ids(filterItems(rows, "has_program", "")), ["b"]);
+  check("filterItems installable", ids(filterItems(rows, "installable", "")), ["a"]);
+  check("filterItems mine (author or registrant, Public/ prefix ok)", ids(filterItems(rows, "mine", "Public/" + P)), ["a", "b"]);
+  check("filterItems mine without an account shows nothing", ids(filterItems(rows, "mine", "")), []);
+  check("filterItems unknown filter is all", ids(filterItems(rows, "programs", "")), ["a", "b", "c"]);
+}
 check("wantsAllPages", [wantsAllPages("vest", "all"), wantsAllPages("", "verified"), wantsAllPages("", "all")], [true, true, false]);
 const st = (o) => Object.assign({ loading: false, problem: "", query: "", filter: "all", shown: 0, items: 0, total: 27, next: "" }, o);
 check("list status", [listStatus(st({ items: 25, next: "c" })), listStatus(st({ loading: true })), listStatus(st({ loading: true, items: 25, query: "vest" })),
