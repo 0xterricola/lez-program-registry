@@ -196,14 +196,15 @@ pub fn idl_status(s: &IdlStatus) -> Value {
     })
 }
 
-/// Where the IDL came from: `null`, or `{"kind": "cache"|"dir"|"storage"|"git", ...}`, with
-/// `repo`, `ref` and `path` for git and `path` for a directory.
+/// Where the IDL came from: `null`, or `{"kind": "cache"|"dir"|"storage"|"mirror"|"git", ...}`,
+/// with `repo`, `ref` and `path` for git, `url` for a mirror and `path` for a directory.
 #[must_use]
 pub fn idl_source(s: Option<&IdlSource>) -> Value {
     match s {
         None => Value::Null,
         Some(IdlSource::Git(g)) => json!({"kind": "git", "repo": g.repo, "ref": g.git_ref, "path": g.path}),
         Some(IdlSource::Dir(d)) => json!({"kind": "dir", "path": d.display().to_string()}),
+        Some(IdlSource::Mirror(u)) => json!({"kind": "mirror", "url": u}),
         Some(other) => json!({"kind": other.label()}),
     }
 }

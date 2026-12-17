@@ -35,11 +35,37 @@ Item {
     // false once the module turned out to be older than list_unified: then the plain list
     // (list_entries / search_name) is shown, as before.
     property bool unifiedOk: true
-    readonly property var shown: items.filter(function(u) { return root.unifiedOk ? Logic.matchesQuery(u, root.query) : true })
+    readonly property var shown: Logic.shownItems(items, root.query, root.unifiedOk)
     property bool loading: false
     property string problem: ""        // why the list could not be read
     property var selected: null        // the listed row open on the right
     property string selectedAddr: ""
+    property int openGen: 0            // incremented on open/back/filter so stale detail replies are ignored
+    property int userCallsInFlight: 0  // user-initiated module calls (pauses background LNS queue)
+    property int listCallsInFlight: 0  // any list_unified call currently running on program_registry
+    property bool lnsActive: false     // background LNS name checking over loaded entries
+    property bool lnsInFlight: false
+    property string lnsCursor: ""
+    property int lnsRawDone: 0
+    property int loadedRawCount: 0
+    property int lnsChecked: 0
+    property int lnsTotal: 0
+    readonly property bool userBusy: userCallsInFlight > 0 || installBusy || navBusy !== "" || loading
+    onUserBusyChanged: {
+        if (!userBusy && lnsActive && !lnsInFlight) lnsQueueTimer.restart()
+    }
+    Timer {
+        id: lnsQueueTimer
+        interval: 60
+        repeat: false
+        onTriggered: root.runNextLnsBatch()
+    }
+    Timer {
+        id: searchDebounceTimer
+        interval: 250
+        repeat: false
+        onTriggered: root.searchFor(searchField.text)
+    }
     // A notice and any install state belong to the entry they were raised on: another entry clears them.
     // Refreshing the same entry's verdict keeps in-flight install/nav state intact.
     onSelectedChanged: {
@@ -118,7 +144,7 @@ Item {
     readonly property bool narrow: width - 40 < 760
     readonly property bool paneOpen: !!selected || adding
     readonly property int listWidth: Math.round(Math.max(300, Math.min(420, (width - 40) * 0.4)))
-    function back() { selected = null; adding = false; change = null; addSheet = false; if (noticeWhere !== "top" && noticeWhere !== "list") notice = "" }
+    function back() { openGen++; selected = null; adding = false; change = null; addSheet = false; if (noticeWhere !== "top" && noticeWhere !== "list") notice = "" }
 
     readonly property bool bridgeReady: !!backend && replicaValid && backend.ready === true && typeof backend.callRegistry === "function"
 
@@ -190,16 +216,35 @@ Item {
         }
     }
     /// Asks program_registry through our backend; exactly one of done(value) and
-    /// failed(message, code) runs, later.
-    function ask(method, args, done, failed, patience) {
+    /// failed(message, code) runs, later. User-priority calls pause the background LNS queue;
+    /// a detail call that timed out behind an in-flight list call is retried once by itself.
+    function ask(method, args, done, failed, patience, opts) {
+        var o = opts || {}
+        var isBg = !!o.background
+        var isList = method === "list_unified"
+        var isDetail = !!o.detail
+        var detailGen = o.openGen || 0
+        var retried = !!o.retried
+        var behindList = isDetail && root.listCallsInFlight > 0
         if (!bridgeReady) {
             Qt.callLater(function() { failed("This screen needs to run inside Basecamp.", "no_bridge") })
             return
         }
+        if (!isBg) root.userCallsInFlight++
+        if (isList) root.listCallsInFlight++
         callRegistryRaw(method, args, function(reply) {
+            if (isList) root.listCallsInFlight = Math.max(0, root.listCallsInFlight - 1)
+            if (!isBg) root.userCallsInFlight = Math.max(0, root.userCallsInFlight - 1)
             var a = Logic.answer(reply)
-            if (a.ok) done(a.value)
-            else failed(a.error, a.code)
+            if (a.ok) {
+                done(a.value)
+            } else if (isDetail && detailGen === root.openGen && Logic.shouldRetryDetail(a.code, retried, behindList)) {
+                lnsQueueTimer.stop()
+                var retryOpts = Object.assign({}, o, { retried: true })
+                root.ask(method, args, done, failed, patience, retryOpts)
+            } else {
+                failed(a.error, a.code)
+            }
         }, patience)
     }
 
@@ -214,14 +259,25 @@ Item {
     }
 
 
-    /// The list: list_unified (apps and programs, deduplicated, with verdicts), filtered by the
-    /// pill. A search or a filter reads every page by itself (up to maxPages), so it covers the
-    /// whole registry, not only what was loaded. With an older module, the plain list.
+    /// The list: list_unified with check_lns: false so rows appear at once, followed by
+    /// background LNS checks (8 entries a call, by cursor over what is loaded) that pause
+    /// whenever the person opens a listing, installs, checks, or updates. A search or filter
+    /// reads every page (with check_lns: false) up to maxPages. With an older module, the plain list.
     property int listGen: 0            // a new list (filter, search, reload) makes older replies stale
     property int pagesRead: 0
     readonly property int maxPages: 40 // 1,000 entries; past that, More reads on
+    function resetLnsQueue() {
+        lnsQueueTimer.stop()
+        lnsActive = false
+        lnsInFlight = false
+        lnsCursor = ""
+        lnsRawDone = 0
+        loadedRawCount = 0
+        lnsChecked = 0
+        lnsTotal = 0
+    }
     function loadList(more) {
-        if (!more) { listGen++; pagesRead = 0 }
+        if (!more) { listGen++; pagesRead = 0; resetLnsQueue() }
         var gen = listGen
         var cursor = more ? next : ""
         loading = true
@@ -232,26 +288,87 @@ Item {
         ask("list_unified", [JSON.stringify(o.options)], function(v) {
             if (gen !== root.listGen) return
             var got = (v.items || []).map(function(i) { return Logic.unified(i) })
+            var rawPage = Number(v.raw_count || got.length)
             items = more ? items.concat(got) : got
+            loadedRawCount = more ? loadedRawCount + rawPage : rawPage
             var cursorNext = v.next || ""
             next = cursorNext === cursor ? "" : cursorNext   // a cursor that doesn't move ends the read
             total = v.total || 0
             pagesRead++
             loading = false
+            lnsTotal = items.length
+            if (items.length > 0 && lnsRawDone < loadedRawCount) {
+                lnsActive = true
+                if (!userBusy && !lnsInFlight) lnsQueueTimer.restart()
+            }
             readRest()
         }, function(e, code) {
             if (gen !== root.listGen) return
             // An older program_registry has no list_unified: show the plain list, as before. A
-            // timeout is not that (the list reads LNS names and descriptors and can be slow): it is
+            // timeout is not that (the list reads descriptors and can be slow): it is
             // shown as a problem, and Retry asks again.
             if (code === "no_module" || /unknown method|no such method|method .*not found|not a method/i.test(e)) {
                 unifiedOk = false
+                resetLnsQueue()
                 say("This program_registry module is older than the one list of apps and programs: showing the plain list. Update it from the catalog for apps and their checks.", "top")
                 loadLegacy(more)
                 return
             }
             problem = e; loading = false
         }, 60000)
+    }
+
+    function runNextLnsBatch() {
+        if (!unifiedOk || !lnsActive || lnsInFlight || userBusy) return
+        if (items.length === 0 || lnsRawDone >= loadedRawCount || (lnsRawDone > 0 && lnsCursor === "")) {
+            lnsActive = false
+            return
+        }
+        if (next !== "" && lnsCursor !== "" && lnsCursor === next) {
+            lnsActive = false
+            return
+        }
+        var gen = listGen
+        var remaining = loadedRawCount - lnsRawDone
+        var batchLimit = Math.min(Logic.LNS_BATCH_SIZE, Math.max(1, remaining))
+        var o = Logic.listOptions(filter, lnsCursor, myAccount, { check_lns: true, limit: batchLimit })
+        if (!o.ok) { lnsActive = false; return }
+        var sentCursor = lnsCursor
+        lnsInFlight = true
+        ask("list_unified", [JSON.stringify(o.options)], function(v) {
+            lnsInFlight = false
+            if (gen !== root.listGen) return
+            var got = (v.items || []).map(function(i) { return Logic.unified(i) })
+            var rawBatch = Number(v.raw_count || got.length)
+            var merged = Logic.mergeByAddress(items, got)
+            if (merged.changed) {
+                var savedY = list.contentY
+                items = merged.items
+                if (selected && merged.byAddress[selected.address]) {
+                    selected = merged.byAddress[selected.address]
+                }
+                var restoreScroll = function() {
+                    var maxY = Math.max(0, list.contentHeight - list.height)
+                    list.contentY = Math.min(savedY, maxY)
+                }
+                restoreScroll()
+                Qt.callLater(restoreScroll)
+            }
+            lnsRawDone += rawBatch
+            lnsChecked = Math.min(items.length, lnsChecked + (merged.matched || got.length))
+            lnsTotal = items.length
+            var nextCur = v.next || ""
+            lnsCursor = nextCur
+            if (rawBatch === 0 || nextCur === "" || nextCur === sentCursor || (root.next !== "" && nextCur === root.next) || lnsRawDone >= loadedRawCount) {
+                lnsActive = false
+            } else if (!userBusy) {
+                lnsQueueTimer.restart()
+            }
+        }, function(e, code) {
+            lnsInFlight = false
+            if (gen !== root.listGen) return
+            lnsActive = false
+        }, 60000, { background: true })
     }
 
     function loadLegacy(more) {
@@ -278,12 +395,15 @@ Item {
     onQueryChanged: readRest()
 
     function searchFor(text) {
-        query = String(text || "").trim()
+        var nextQ = String(text || "").trim()
+        if (nextQ === query && unifiedOk) return
+        query = nextQ
         if (!unifiedOk) loadList(false)
     }
 
     function setFilter(key) {
         filter = key
+        openGen++
         selected = null
         // No old list under "Reading the registry…": the pill shows what it found, or nothing.
         items = []; next = ""; total = 0
@@ -291,6 +411,8 @@ Item {
     }
 
     function open(u) {
+        openGen++
+        var gen = openGen
         adding = false
         addSheet = false
         selected = u
@@ -300,10 +422,11 @@ Item {
         editVersion = u.entry ? u.entry.version : ""
         editDescription = u.entry ? u.entry.description : ""
         if (u.hasProgram && u.program) {
-            ask("resolve_program", [u.program], function(v) { resolved = v }, function(e) { say(e, "detail") })
-            ask("program_label", [u.program], function(v) { label = v }, function(e) {})
-            ask("third_party_entries", [u.program], function(v) { community = v }, function(e) {})
-            ask("get_idl", [u.program], function(v) { idl = v }, function(e) { idl = { status: "unavailable: " + e, idl: null } }, 30000)
+            var detailOpts = { detail: true, openGen: gen }
+            ask("resolve_program", [u.program], function(v) { if (gen === root.openGen) resolved = v }, function(e) { if (gen === root.openGen) say(e, "detail") }, 20000, detailOpts)
+            ask("program_label", [u.program], function(v) { if (gen === root.openGen) label = v }, function(e) {}, 20000, detailOpts)
+            ask("third_party_entries", [u.program], function(v) { if (gen === root.openGen) community = v }, function(e) {}, 20000, detailOpts)
+            ask("get_idl", [u.program], function(v) { if (gen === root.openGen) idl = v }, function(e) { if (gen === root.openGen) idl = { status: "unavailable: " + e, idl: null } }, 30000, detailOpts)
         }
         // An app's verdict, checked again now against its LNS name (the list's may be older).
         if (u.lnsName) checkNow()
@@ -315,22 +438,35 @@ Item {
     function checkNow(refresh) {
         var u = selected
         if (!u) return
+        var gen = openGen
+        var addr = u.address
         var input = Logic.checkInput(u, claimLgx)
         if (refresh) input.refresh = true
         claimBusy = true
         ask("check_app", [JSON.stringify(input)], function(v) {
-            if (root.selected !== u) return
+            if (gen !== root.openGen || !root.selected || root.selected.address !== addr) return
             claim = v; claimBusy = false
-            var i = items.indexOf(u)
-            if (i >= 0) {
-                var next = items.slice()
-                next[i] = Logic.withVerdict(u, v)
-                items = next
-                selected = next[i]
+            var idx = -1
+            for (var k = 0; k < items.length; k++) {
+                if (items[k] && items[k].address === addr) { idx = k; break }
+            }
+            if (idx >= 0) {
+                var savedY = list.contentY
+                var nextItems = items.slice()
+                nextItems[idx] = Logic.withVerdict(items[idx], v)
+                items = nextItems
+                selected = nextItems[idx]
+                Qt.callLater(function() {
+                    var maxY = Math.max(0, list.contentHeight - list.height)
+                    list.contentY = Math.min(savedY, maxY)
+                })
             }
         }, function(e, code) {
-            if (root.selected === u) { claimBusy = false; say("The check could not run: " + e + (code ? " (" + code + ")" : ""), "detail-check") }
-        }, 60000)
+            if (gen === root.openGen && root.selected && root.selected.address === addr) {
+                claimBusy = false
+                say("The check could not run: " + e + (code ? " (" + code + ")" : ""), "detail-check")
+            }
+        }, 60000, { detail: true, openGen: gen })
     }
 
     // ── + Add ───────────────────────────────────────────────────────────
@@ -615,12 +751,13 @@ Item {
 
     // Other apps can't sign through the registry: their changes wait here for the person.
     function loadRequests() {
+        if (userBusy) return
         ask("pending_requests", [], function(v) {
             // Oldest first; and only a real change re-arms the buttons (a poll that returns the same
             // list must not disable Approve under the cursor).
             var sorted = (v || []).slice().sort(function(a, b) { return a.at - b.at })
             if (JSON.stringify(sorted) !== JSON.stringify(requests)) requests = sorted
-        }, function(e) {})
+        }, function(e) {}, 20000, { background: true })
     }
     function answerRequest(id, approve) {
         ask(approve ? "approve_request" : "deny_request", [id], function(v) {
@@ -1006,12 +1143,13 @@ Item {
             visible: !root.narrow || !root.paneOpen
             Layout.fillWidth: true
             spacing: 8
-            // A search covers the whole registry: the list reads every page while it is on.
-            // An older module searches the chain by name instead.
-            Field { id: searchField; Layout.fillWidth: true; placeholder: root.unifiedOk ? "Search name, title, LNS name, tag or author" : "Search by name"
-                    onAccepted: root.searchFor(text) }
-            Action { label: "Search"; strong: true; onPressed: root.searchFor(searchField.text) }
-            Action { label: "Clear"; visible: root.query !== ""; onPressed: { searchField.text = ""; root.searchFor("") } }
+            // A search filters as you type (250 ms after the last key) and reads every remaining
+            // page with check_lns: false. An older module searches the chain by name instead.
+            Field { id: searchField; Layout.fillWidth: true; placeholder: root.unifiedOk ? "Search name, title, LNS name, developer, tag or program id" : "Search by name"
+                    onEdited: searchDebounceTimer.restart()
+                    onAccepted: { searchDebounceTimer.stop(); root.searchFor(text) } }
+            Action { label: "Search"; strong: true; onPressed: { searchDebounceTimer.stop(); root.searchFor(searchField.text) } }
+            Action { label: "Clear"; visible: root.query !== "" || searchField.text !== ""; onPressed: { searchDebounceTimer.stop(); searchField.text = ""; root.searchFor("") } }
         }
 
         // The filter pills over the one list; they wrap in a narrow window.
@@ -1096,7 +1234,8 @@ Item {
                 Layout.fillHeight: true
                 radius: 8; color: root.card; border.color: root.line
                 readonly property var st: ({ loading: root.loading, problem: root.problem, query: root.query, filter: root.filter, shown: root.shown.length,
-                                             items: root.items.length, total: root.total, next: root.next, all: root.unifiedOk })
+                                             items: root.items.length, total: root.total, next: root.next, all: root.unifiedOk,
+                                             checkingNames: root.lnsActive, checkedNames: root.lnsChecked, namesTotal: root.lnsTotal })
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 6
                     Text { textFormat: Text.PlainText;

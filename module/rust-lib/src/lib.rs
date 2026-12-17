@@ -35,8 +35,16 @@ use serde_json::{Value, json};
 /// Fallback only: normal builds take their RPC and program ids from the embedded
 /// `names-network/2` profile (audit row 440).
 const DEFAULT_SEQUENCER: &str = "http://127.0.0.1:3062";
+/// Default HTTPS blob mirror for descriptors and IDLs (bytes are hash-checked against the chain).
+const DEFAULT_BLOB_MIRRORS: &[&str] = &["https://registry.nameswallet.app/blob/"];
+/// Most HTTPS blob mirrors `config_set` accepts.
+const MAX_BLOB_MIRRORS: usize = 4;
 /// Most entries a list or search call returns.
 const MAX_LIMIT: i64 = 200;
+
+fn default_blob_mirrors() -> Vec<String> {
+    DEFAULT_BLOB_MIRRORS.iter().map(|s| (*s).to_owned()).collect()
+}
 /// How long an app check is kept: a name's records change rarely, and deriving a name takes a
 /// second of Argon2.
 const APP_CHECK_TTL_MS: u64 = 5 * 60 * 1000;
@@ -94,15 +102,16 @@ pub trait ProgramRegistryModule: Send + 'static {
     /// can read its apps: nothing lists them.
     fn publisher_apps(&mut self, name: String) -> String;
 
-    /// `{sequencer, registry, storage_api, lns, basecamp_data, cli}`.
+    /// `{sequencer, registry, storage_api, blob_mirrors, lns, basecamp_data, cli}`.
     fn config_get(&mut self) -> String;
 
-    /// Changes any of `storage_api` and `lns` (the LNS program id, for the app checks; empty for
-    /// the network's default) from a JSON object, and remembers them (defaults are never
-    /// written). **Only the registry browser or the host may call it** (`code: "not_allowed"`
-    /// otherwise). `sequencer` (https://, or http:// to this machine), `registry`,
-    /// `basecamp_data`, `cli` (the `lezreg` that signs) and `registry_images` (registry code to
-    /// trust beyond the committed build) are the host's alone, or the settings file's.
+    /// Changes any of `storage_api`, `blob_mirrors` (at most 4 https:// URLs ending in `/`) and
+    /// `lns` (the LNS program id, for the app checks; empty for the network's default) from a JSON
+    /// object, and remembers them (defaults are never written). **Only the registry browser or the
+    /// host may call it** (`code: "not_allowed"` otherwise). `sequencer` (https://, or http:// to
+    /// this machine), `registry`, `basecamp_data`, `cli` (the `lezreg` that signs) and
+    /// `registry_images` (registry code to trust beyond the committed build) are the host's alone,
+    /// or the settings file's.
     fn config_set(&mut self, settings_json: String) -> String;
 
     /// A deployer entry for a program (DESIGN §2.4 `RegisterDeployer`), as a change to sign:
@@ -235,6 +244,7 @@ pub struct ProgramRegistry {
     sequencer: String,
     registry: Option<AccountId>,
     storage_api: String,
+    blob_mirrors: Vec<String>,
     lns: Option<AccountId>,
     basecamp_data: Option<PathBuf>,
     /// The `lezreg` that signs changes, when set (else found on PATH and the usual places).
@@ -270,7 +280,7 @@ impl AppCheck {
 
 impl ProgramRegistry {
     fn with_settings(sequencer: String, registry: Option<AccountId>, storage_api: String, lns: Option<AccountId>, basecamp_data: Option<PathBuf>) -> Self {
-        Self { sequencer, registry, storage_api, lns, basecamp_data, cli: None, registry_images: Vec::new(), names: None, checked: std::collections::HashMap::new(), app_checks: std::collections::HashMap::new(), moved_from_rc3: false }
+        Self { sequencer, registry, storage_api, blob_mirrors: default_blob_mirrors(), lns, basecamp_data, cli: None, registry_images: Vec::new(), names: None, checked: std::collections::HashMap::new(), app_checks: std::collections::HashMap::new(), moved_from_rc3: false }
     }
 }
 
@@ -917,6 +927,15 @@ fn usable_sequencer(url: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
+/// An HTTPS blob mirror base URL: `https://` only, ending in `/`, no query or fragment,
+/// validated like `storage_api` (plain host, optional port, no credentials, spaces or controls).
+fn usable_blob_mirror(url: &str) -> bool {
+    url.starts_with("https://")
+        && url.ends_with('/')
+        && !url.contains(['?', '#'])
+        && usable_sequencer(url)
+}
+
 fn program_arg(s: &str) -> Result<AccountId, String> {
     AccountId::from_base58(s.trim()).ok_or_else(|| format!("'{s}' is not a program id"))
 }
@@ -951,6 +970,21 @@ impl ProgramRegistry {
             }
             s.clone_into(&mut self.storage_api);
         }
+        if let Some(list) = v.get("blob_mirrors") {
+            let list = list.as_array().ok_or("blob_mirrors must be a list of https:// URLs ending in '/'")?;
+            if list.len() > MAX_BLOB_MIRRORS {
+                return Err(format!("blob_mirrors accepts at most {MAX_BLOB_MIRRORS} URLs"));
+            }
+            let mut mirrors = Vec::with_capacity(list.len());
+            for item in list {
+                let url = item.as_str().ok_or("blob_mirrors entries must be strings")?;
+                if !usable_blob_mirror(url) {
+                    return Err(format!("blob_mirrors entry '{url}' must be an https:// URL ending in '/'"));
+                }
+                mirrors.push(url.to_owned());
+            }
+            self.blob_mirrors = mirrors;
+        }
         if let Some(l) = v.get("lns").and_then(Value::as_str) {
             self.lns = if l.is_empty() { None } else { Some(program_arg(l)?) };
         }
@@ -976,6 +1010,7 @@ impl ProgramRegistry {
     /// The settings as set (defaults left out, so a default never gets pinned in the file).
     fn settings(&self) -> Value {
         json!({"sequencer": self.sequencer, "registry": self.registry.map(|r| r.to_base58()), "storage_api": self.storage_api,
+               "blob_mirrors": self.blob_mirrors,
                "lns": self.lns.map(|l| l.to_base58()), "basecamp_data": self.basecamp_data.as_ref().map(|d| d.display().to_string()),
                "cli": self.cli.as_ref().map(|d| d.display().to_string()),
                "registry_images": self.registry_images.iter().map(hex::encode).collect::<Vec<_>>()})
@@ -983,6 +1018,7 @@ impl ProgramRegistry {
 
     fn shown(&self) -> Value {
         json!({"sequencer": self.sequencer, "registry": self.registry.map(|r| r.to_base58()), "storage_api": self.storage_api,
+               "blob_mirrors": self.blob_mirrors,
                "lns": self.lns.map(|l| l.to_base58()), "basecamp_data": self.basecamp_data.as_ref().map(|d| d.display().to_string()),
                "cli": self.cli.as_ref().map(|d| d.display().to_string()),
                "registry_images": KNOWN_REGISTRY_IMAGES.iter().map(|i| (*i).to_owned()).chain(self.registry_images.iter().map(hex::encode)).collect::<Vec<_>>(),
@@ -1487,6 +1523,7 @@ impl ProgramRegistryModule for ProgramRegistry {
             let s = std::time::Duration::from_secs;
             let cfg = FetchConfig {
                 storage_api: Some(self.storage_api.clone()),
+                mirrors: self.blob_mirrors.clone(),
                 backoff: Vec::new(),
                 timeouts: lezreg_sdk::storage::Timeouts { manifest: s(4), stream: s(6), dial: s(2) },
                 ..FetchConfig::default()
@@ -1585,6 +1622,7 @@ impl ProgramRegistryModule for ProgramRegistry {
                 }
             }
             let mut next = Self::with_settings(self.sequencer.clone(), self.registry, self.storage_api.clone(), self.lns, self.basecamp_data.clone());
+            next.blob_mirrors = self.blob_mirrors.clone();
             next.cli = self.cli.clone();
             next.registry_images = self.registry_images.clone();
             next.apply(&v).map_err(writes::Failure::input)?;
@@ -1770,6 +1808,7 @@ impl ProgramRegistryModule for ProgramRegistry {
             let s = std::time::Duration::from_secs;
             let cfg = FetchConfig {
                 storage_api: Some(storage_api),
+                mirrors: self.blob_mirrors.clone(),
                 backoff: Vec::new(),
                 timeouts: lezreg_sdk::storage::Timeouts { manifest: s(2), stream: s(3), dial: s(1) },
                 ..FetchConfig::default()
@@ -2021,6 +2060,7 @@ impl ProgramRegistryModule for ProgramRegistry {
                     let s = std::time::Duration::from_secs;
                     let cfg = FetchConfig {
                         storage_api: Some(self.storage_api.clone()),
+                        mirrors: self.blob_mirrors.clone(),
                         backoff: Vec::new(),
                         timeouts: lezreg_sdk::storage::Timeouts { manifest: s(2), stream: s(3), dial: s(1) },
                         ..FetchConfig::default()
@@ -3841,5 +3881,35 @@ mod lez_testnet_default {
             all(target_os = "linux", target_arch = "aarch64"),
         ))]
         assert!(!p.is_empty());
+    }
+
+    #[test]
+    fn blob_mirrors_default_and_validation() {
+        let mut m = ProgramRegistry::with_settings("https://testnet.lez.logos.co".into(), None, lezreg_sdk::storage::DEFAULT_API.into(), None, None);
+        assert_eq!(m.shown()["blob_mirrors"], json!(["https://registry.nameswallet.app/blob/"]));
+
+        // Rejects non-list, non-https, missing trailing slash, query/fragment, credentials, and > 4 URLs.
+        assert!(m.apply(&json!({"blob_mirrors": "https://registry.nameswallet.app/blob/"})).is_err());
+        assert!(m.apply(&json!({"blob_mirrors": ["http://127.0.0.1:8080/blob/"]})).is_err());
+        assert!(m.apply(&json!({"blob_mirrors": ["http://mirror.example/blob/"]})).is_err());
+        assert!(m.apply(&json!({"blob_mirrors": ["https://mirror.example/blob"]})).is_err());
+        assert!(m.apply(&json!({"blob_mirrors": ["https://u:p@mirror.example/blob/"]})).is_err());
+        assert!(m.apply(&json!({"blob_mirrors": ["https://mirror.example/blob/?a=1/"]})).is_err());
+        assert!(m.apply(&json!({"blob_mirrors": ["https://a.example/", "https://b.example/", "https://c.example/", "https://d.example/", "https://e.example/"]})).is_err());
+
+        // Accepts up to 4 valid https:// URLs ending in '/', or empty list to disable mirrors.
+        let valid = json!(["https://registry.nameswallet.app/blob/", "https://mirror2.example:8443/blobs/"]);
+        assert!(m.apply(&json!({"blob_mirrors": valid})).is_ok());
+        assert_eq!(m.shown()["blob_mirrors"], valid);
+        assert!(m.apply(&json!({"blob_mirrors": []})).is_ok());
+        assert_eq!(m.shown()["blob_mirrors"], json!([]));
+
+        // config_set updates and preserves blob_mirrors across other changes.
+        let set_reply: Value = serde_json::from_str(&m.config_set(json!({"blob_mirrors": ["https://a.example/blob/"]}).to_string())).unwrap();
+        assert_eq!(set_reply["success"], true);
+        assert_eq!(set_reply["value"]["blob_mirrors"], json!(["https://a.example/blob/"]));
+        let keep_reply: Value = serde_json::from_str(&m.config_set(json!({"storage_api": "http://127.0.0.1:8090/api/storage/v1"}).to_string())).unwrap();
+        assert_eq!(keep_reply["success"], true);
+        assert_eq!(keep_reply["value"]["blob_mirrors"], json!(["https://a.example/blob/"]));
     }
 }

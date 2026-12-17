@@ -142,6 +142,10 @@ pub struct Peer {
 pub struct FetchConfig {
     /// The user's Storage node API, or `None` for cache and directories only.
     pub storage_api: Option<String>,
+    /// HTTPS blob mirror base URLs (each ending in `/`; URL = base + lowercase hex sha256),
+    /// tried after cache, own directories and the Storage node. Bytes are hash-checked and
+    /// size-checked like any other source.
+    pub mirrors: Vec<String>,
     /// Blob cache directory (`<dir>/<sha256 hex>`); `None` disables it.
     pub cache_dir: Option<PathBuf>,
     /// Directories whose files may hold the content (bring-your-own bytes); hash-checked.
@@ -161,6 +165,7 @@ impl Default for FetchConfig {
     fn default() -> Self {
         Self {
             storage_api: Some(crate::storage::DEFAULT_API.to_owned()),
+            mirrors: Vec::new(),
             cache_dir: default_blob_dir(),
             byo_dirs: Vec::new(),
             pin_peers: Vec::new(),
@@ -190,18 +195,21 @@ pub enum IdlSource {
     Dir(PathBuf),
     /// The user's Storage node.
     Storage,
+    /// An HTTPS blob mirror (its base URL).
+    Mirror(String),
     /// The entry's source repository ([`crate::git_idl`]).
     Git(crate::git_idl::GitServed),
 }
 
 impl IdlSource {
-    /// A stable one-word label for JSON output: `cache`, `dir`, `storage` or `git`.
+    /// A stable one-word label for JSON output: `cache`, `dir`, `storage`, `mirror` or `git`.
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
             Self::Cache => "cache",
             Self::Dir(_) => "dir",
             Self::Storage => "storage",
+            Self::Mirror(_) => "mirror",
             Self::Git(_) => "git",
         }
     }
@@ -213,6 +221,7 @@ impl std::fmt::Display for IdlSource {
             Self::Cache => write!(f, "cache"),
             Self::Dir(d) => write!(f, "directory {}", d.display()),
             Self::Storage => write!(f, "Storage"),
+            Self::Mirror(u) => write!(f, "mirror {u}"),
             Self::Git(g) => write!(f, "git: {g}"),
         }
     }
@@ -236,15 +245,118 @@ pub fn default_blob_dir() -> Option<PathBuf> {
     Some(base.join("lez-registry").join("blobs"))
 }
 
+const MIRROR_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const MIRROR_TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// HTTPS client for blob mirrors: 2 s connect, 5 s overall, no redirects, proxy ignored
+/// unless `LEZREG_USE_PROXY=1` (same transport rules as [`StorageClient`]).
+struct MirrorHttp {
+    agent: ureq::Agent,
+}
+
+impl Default for MirrorHttp {
+    fn default() -> Self {
+        let proxy = if std::env::var("LEZREG_USE_PROXY").is_ok_and(|v| v == "1") {
+            ureq::Proxy::try_from_env()
+        } else {
+            None
+        };
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(MIRROR_CONNECT_TIMEOUT))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .proxy(proxy)
+            .build();
+        Self {
+            agent: config.into(),
+        }
+    }
+}
+
+impl MirrorHttp {
+    fn fetch_raw(&self, url: &str, cap: usize) -> Result<(u16, Vec<u8>), String> {
+        let mut resp = self
+            .agent
+            .get(url)
+            .config()
+            .timeout_global(Some(MIRROR_TOTAL_TIMEOUT))
+            .build()
+            .call()
+            .map_err(|e| e.to_string())?;
+        let code = resp.status().as_u16();
+        if !(200..300).contains(&code) {
+            return Ok((code, Vec::new()));
+        }
+        let limit_u64 = u64::try_from(cap).unwrap_or(u64::MAX);
+        let bytes = resp
+            .body_mut()
+            .with_config()
+            .limit(limit_u64.saturating_add(1))
+            .read_to_vec()
+            .map_err(|e| match e {
+                ureq::Error::BodyExceedsLimit(_) => format!("content is larger than {cap} bytes"),
+                other => other.to_string(),
+            })?;
+        if bytes.len() > cap {
+            return Err(format!("content is larger than {cap} bytes"));
+        }
+        Ok((code, bytes))
+    }
+}
+
+impl crate::github::Http for MirrorHttp {
+    fn get(&self, url: &str, cap: usize) -> Result<(u16, Vec<u8>, Option<String>), String> {
+        if !url.starts_with("https://") {
+            return Err(format!("refused to fetch {url}: mirrors must use https://"));
+        }
+        let (code, bytes) = self.fetch_raw(url, cap)?;
+        Ok((code, bytes, None))
+    }
+}
+
+/// A mirror base URL this client will fetch from: `https://`, ending in `/`, no credentials,
+/// query, fragment, spaces or control characters, and a plain host (with optional port).
+fn usable_mirror_base(url: &str) -> bool {
+    if !url.starts_with("https://") || !url.ends_with('/') || url.len() > 256 {
+        return false;
+    }
+    if !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains(['?', '#']) {
+        return false;
+    }
+    let rest = &url["https://".len()..];
+    let authority = rest.split('/').next().unwrap_or("");
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    !authority.contains('@')
+        && !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && !host.starts_with(['.', '-'])
+        && port.is_none_or(|p| !p.is_empty() && p.parse::<u16>().is_ok())
+}
+
 /// Gets the bytes `r` names, trying in order: the cache, the caller's directories, the user's
-/// Storage node (with retries, dialing `peer_hint` and the pin peers between attempts). Bytes
-/// are returned only if they match `r.sha256` and `r.size`; a match from the network is cached.
+/// Storage node (with retries, dialing `peer_hint` and the pin peers between attempts), and any
+/// configured HTTPS mirrors. Bytes are returned only if they match `r.sha256` and `r.size`; a
+/// match from the network is cached.
 pub fn fetch_content(r: &ContentRef, cfg: &FetchConfig) -> Result<Vec<u8>, IdlStatus> {
     ladder(r, cfg).map(|(bytes, _)| bytes)
 }
 
 /// [`fetch_content`] with where the bytes came from.
 fn ladder(r: &ContentRef, cfg: &FetchConfig) -> Result<(Vec<u8>, IdlSource), IdlStatus> {
+    ladder_with(r, cfg, &MirrorHttp::default())
+}
+
+/// [`ladder`] with an injected HTTP client for the mirror step (tests pass a fake).
+fn ladder_with(
+    r: &ContentRef,
+    cfg: &FetchConfig,
+    mirror_http: &dyn crate::github::Http,
+) -> Result<(Vec<u8>, IdlSource), IdlStatus> {
     if usize::try_from(r.size).map_or(true, |s| s > MAX_IDL) {
         return Err(IdlStatus::Unavailable(Unavailable::TooLarge));
     }
@@ -257,6 +369,46 @@ fn ladder(r: &ContentRef, cfg: &FetchConfig) -> Result<(Vec<u8>, IdlSource), Idl
             return Ok((bytes, IdlSource::Dir(dir.clone())));
         }
     }
+    let node_err = match try_storage_node(r, cfg) {
+        Ok(bytes) => {
+            remember(cfg, r, &bytes);
+            return Ok((bytes, IdlSource::Storage));
+        }
+        Err(e) => e,
+    };
+    if !cfg.mirrors.is_empty() {
+        let sha_hex = hex::encode(r.sha256);
+        let mut mirror_mismatch: Option<IdlStatus> = None;
+        for base in &cfg.mirrors {
+            if !usable_mirror_base(base) {
+                continue;
+            }
+            let url = format!("{base}{sha_hex}");
+            let Ok((code, bytes, _)) = mirror_http.get(&url, MAX_IDL) else {
+                continue;
+            };
+            if !(200..300).contains(&code) || bytes.len() > MAX_IDL {
+                continue;
+            }
+            let got = sha256(&bytes);
+            if got != r.sha256 || bytes.len() != r.size as usize {
+                mirror_mismatch = Some(IdlStatus::HashMismatch {
+                    expected: r.sha256,
+                    got,
+                });
+                continue;
+            }
+            remember(cfg, r, &bytes);
+            return Ok((bytes, IdlSource::Mirror(base.clone())));
+        }
+        if let Some(mismatch) = mirror_mismatch {
+            return Err(mismatch);
+        }
+    }
+    Err(node_err)
+}
+
+fn try_storage_node(r: &ContentRef, cfg: &FetchConfig) -> Result<Vec<u8>, IdlStatus> {
     let Some(api) = cfg.storage_api.as_deref() else {
         return Err(IdlStatus::Unavailable(Unavailable::NoStorageNode(
             "none configured".into(),
@@ -294,17 +446,25 @@ fn ladder(r: &ContentRef, cfg: &FetchConfig) -> Result<(Vec<u8>, IdlSource), Idl
                         got,
                     });
                 }
-                remember(cfg, r, &bytes);
-                return Ok((bytes, IdlSource::Storage));
+                return Ok(bytes);
             }
             // Refusals that retrying won't change.
             Err(StorageError::TooLarge { .. }) => {
                 return Err(IdlStatus::Unavailable(Unavailable::TooLarge));
             }
-            Err(e @ StorageError::Unreachable(_)) if attempt == 0 && node.info().is_err() => {
-                return Err(IdlStatus::Unavailable(Unavailable::NoStorageNode(
-                    e.to_string(),
-                )));
+            // Unreachable node (connection refused or no reply on the first try): stop at once
+            // without sleeping on backoff so mirrors can answer immediately.
+            Err(e @ (StorageError::Unreachable(_) | StorageError::Timeout { .. }))
+                if attempt == 0 && node.info().is_err() =>
+            {
+                let msg = e.to_string();
+                return Err(IdlStatus::Unavailable(
+                    if matches!(e, StorageError::Timeout { .. }) {
+                        Unavailable::Timeout(msg)
+                    } else {
+                        Unavailable::NoStorageNode(msg)
+                    },
+                ));
             }
             Err(e) => last = e,
         }
@@ -592,6 +752,7 @@ mod tests {
     fn offline(cache: Option<PathBuf>, byo: Vec<PathBuf>) -> FetchConfig {
         FetchConfig {
             storage_api: None,
+            mirrors: vec![],
             cache_dir: cache,
             byo_dirs: byo,
             pin_peers: vec![],
@@ -866,5 +1027,164 @@ mod tests {
         let deep = "[".repeat(MAX_DEPTH + 1) + &"]".repeat(MAX_DEPTH + 1);
         assert!(parse_limited(deep.as_bytes()).is_err());
         assert!(parse_limited(br#"{"a":{"b":1},"c":2}"#).is_ok());
+    }
+
+    #[test]
+    fn mirror_match_is_used_and_cached() {
+        let r = reference(IDL);
+        let cache = tmpdir("mirror-ok");
+        let base = "https://mirror.example/blob/";
+        let url = format!("{base}{}", hex::encode(r.sha256));
+        let http = RawFake(vec![(url, IDL.to_vec())], Default::default());
+        let mut cfg = offline(Some(cache.clone()), vec![]);
+        cfg.mirrors = vec![base.to_owned()];
+
+        let (bytes, src) = ladder_with(&r, &cfg, &http).expect("mirror match");
+        assert_eq!(bytes, IDL);
+        assert_eq!(src, IdlSource::Mirror(base.to_owned()));
+        assert_eq!(src.label(), "mirror");
+        assert_eq!(http.1.get(), 1);
+        assert_eq!(std::fs::read(cache.join(hex::encode(r.sha256))).unwrap(), IDL);
+
+        // Next fetch hits the cache and does not ask the mirror again.
+        let (bytes2, src2) = ladder_with(&r, &cfg, &http).expect("cache hit");
+        assert_eq!(bytes2, IDL);
+        assert_eq!(src2, IdlSource::Cache);
+        assert_eq!(http.1.get(), 1);
+    }
+
+    #[test]
+    fn mirror_wrong_bytes_are_refused_and_not_cached() {
+        let r = reference(IDL);
+        let cache = tmpdir("mirror-bad");
+        let bad_base = "https://bad.mirror.example/blob/";
+        let good_base = "https://good.mirror.example/blob/";
+        let hex_hash = hex::encode(r.sha256);
+        let tampered = br#"{"version":"0.1.0","name":"evil","instructions":[]}"#;
+
+        // Single mirror with wrong bytes: refused and nothing cached.
+        let http_bad = RawFake(
+            vec![(format!("{bad_base}{hex_hash}"), tampered.to_vec())],
+            Default::default(),
+        );
+        let mut cfg = offline(Some(cache.clone()), vec![]);
+        cfg.mirrors = vec![
+            "http://insecure.example/blob/".into(),
+            "https://no-slash.example/blob".into(),
+            bad_base.to_owned(),
+        ];
+        let err = ladder_with(&r, &cfg, &http_bad).unwrap_err();
+        assert!(matches!(err, IdlStatus::HashMismatch { expected, got } if expected == r.sha256 && got == sha256(tampered)));
+        assert_eq!(http_bad.1.get(), 1, "insecure and no-slash mirrors are skipped");
+        assert!(!cache.join(&hex_hash).exists(), "mismatched bytes are never cached");
+
+        // Bad mirror followed by a good mirror: bad bytes refused, good mirror used and cached.
+        let http_both = RawFake(
+            vec![
+                (format!("{bad_base}{hex_hash}"), tampered.to_vec()),
+                (format!("{good_base}{hex_hash}"), IDL.to_vec()),
+            ],
+            Default::default(),
+        );
+        cfg.mirrors = vec![bad_base.to_owned(), good_base.to_owned()];
+        let (bytes, src) = ladder_with(&r, &cfg, &http_both).expect("falls through to good mirror");
+        assert_eq!(bytes, IDL);
+        assert_eq!(src, IdlSource::Mirror(good_base.to_owned()));
+        assert_eq!(std::fs::read(cache.join(&hex_hash)).unwrap(), IDL);
+    }
+
+    #[test]
+    fn mirror_is_used_at_once_when_node_is_down_without_waiting_on_backoff() {
+        let r = reference(IDL);
+        let base = "https://mirror.example/blob/";
+        let hex_hash = hex::encode(r.sha256);
+        let http = RawFake(vec![(format!("{base}{hex_hash}"), IDL.to_vec())], Default::default());
+
+        // Case 1: connection refused (nothing listening on port 1).
+        let cfg_refused = FetchConfig {
+            storage_api: Some("http://127.0.0.1:1/api/storage/v1".into()),
+            mirrors: vec![base.to_owned()],
+            cache_dir: None,
+            byo_dirs: vec![],
+            pin_peers: vec![],
+            backoff: vec![Duration::from_secs(30), Duration::from_secs(60)],
+            timeouts: crate::storage::Timeouts {
+                manifest: Duration::from_millis(200),
+                stream: Duration::from_millis(200),
+                dial: Duration::from_millis(200),
+            },
+            git_fallback: false,
+        };
+        let t0 = std::time::Instant::now();
+        let (bytes, src) = ladder_with(&r, &cfg_refused, &http).expect("mirror after refused node");
+        assert_eq!(bytes, IDL);
+        assert_eq!(src, IdlSource::Mirror(base.to_owned()));
+        assert!(t0.elapsed() < Duration::from_secs(5), "did not sleep on backoff: {:?}", t0.elapsed());
+
+        // Case 2: node accepts TCP and sends no reply (timeout on fetch + info, no backoff sleep).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let _silent = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten().take(4) {
+                held.push(stream);
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let cfg_silent = FetchConfig {
+            storage_api: Some(format!("http://{addr}/api/storage/v1")),
+            ..cfg_refused
+        };
+        let t1 = std::time::Instant::now();
+        let (bytes2, src2) = ladder_with(&r, &cfg_silent, &http).expect("mirror after silent node");
+        assert_eq!(bytes2, IDL);
+        assert_eq!(src2, IdlSource::Mirror(base.to_owned()));
+        assert!(t1.elapsed() < Duration::from_secs(5), "did not sleep on backoff: {:?}", t1.elapsed());
+    }
+
+    #[test]
+    fn mirror_http_client_reads_limits_and_refuses_http_and_redirects() {
+        use std::io::{Read as _, Write as _};
+        use crate::github::Http as _;
+
+        let client = MirrorHttp::default();
+        assert!(client.get("http://127.0.0.1:1/blob/aa", MAX_IDL).is_err(), "Http::get refuses plain http");
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp: Vec<u8> = if req.starts_with("GET /ok ") {
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", IDL.len())
+                        .into_bytes()
+                        .into_iter()
+                        .chain(IDL.iter().copied())
+                        .collect()
+                } else if req.starts_with("GET /redirect ") {
+                    b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                } else if req.starts_with("GET /big ") {
+                    let big = vec![b'x'; MAX_IDL + 16];
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", big.len())
+                        .into_bytes()
+                        .into_iter()
+                        .chain(big)
+                        .collect()
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+                };
+                let _ = stream.write_all(&resp);
+            }
+        });
+
+        let (code, bytes) = client.fetch_raw(&format!("http://{addr}/ok"), MAX_IDL).unwrap();
+        assert_eq!((code, bytes.as_slice()), (200, IDL));
+        let (code404, body404) = client.fetch_raw(&format!("http://{addr}/missing"), MAX_IDL).unwrap();
+        assert_eq!((code404, body404.is_empty()), (404, true));
+        let (code302, body302) = client.fetch_raw(&format!("http://{addr}/redirect"), MAX_IDL).unwrap();
+        assert_eq!((code302, body302.is_empty()), (302, true), "redirects are not followed");
+        assert!(client.fetch_raw(&format!("http://{addr}/big"), MAX_IDL).is_err(), "bodies over MAX_IDL are refused");
     }
 }

@@ -280,10 +280,17 @@ export function accountText(s) {
   return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t) ? t : "";
 }
 
-/** The options for `list_unified`: `{ok, options}` or `{ok: false, error}`. */
-export function listOptions(filter, after, account) {
+/** How many entries each background LNS check batch covers. */
+export const LNS_BATCH_SIZE = 8;
+
+/** The options for `list_unified`: `{ok, options}` or `{ok: false, error}`.
+ *  Initial and search pages use `check_lns: false` so the list renders at once; background LNS
+ *  batches pass `{ check_lns: true, limit: LNS_BATCH_SIZE }`. */
+export function listOptions(filter, after, account, opts) {
   const key = FILTERS.some((f) => f.key === filter) ? filter : "all";
-  const options = { filter: key, limit: 25, check_lns: true };
+  const extra = opts && typeof opts === "object" ? opts : {};
+  const lim = Number(extra.limit);
+  const options = { filter: key, limit: lim > 0 ? lim : 25, check_lns: !!extra.check_lns };
   if (after) options.after = String(after);
   if (key === "mine") {
     const a = accountText(account);
@@ -291,6 +298,57 @@ export function listOptions(filter, after, account) {
     options.mine_account = a;
   }
   return { ok: true, options: options };
+}
+
+/** Merges a background LNS-checked batch into the loaded list by address, keeping order and never
+ *  downgrading a bound verified verdict (e.g. from Check now). Returns `{items, byAddress, changed, matched}`. */
+export function mergeByAddress(existing, incoming) {
+  const cur = list(existing);
+  const incList = list(incoming);
+  const incMap = {};
+  for (let i = 0; i < incList.length; i++) {
+    const it = incList[i];
+    if (it && it.address) incMap[it.address] = it;
+  }
+  const next = new Array(cur.length);
+  const byAddress = {};
+  let changed = false;
+  let matched = 0;
+  for (let i = 0; i < cur.length; i++) {
+    const old = cur[i];
+    const inc = old && old.address ? incMap[old.address] : null;
+    if (!inc) {
+      next[i] = old;
+      if (old && old.address) byAddress[old.address] = old;
+      continue;
+    }
+    matched++;
+    const keepOldVerdict = !!(old.verdict && verdictBoundTo(old.verdict, old) && !(inc.verdict && verdictBoundTo(inc.verdict, inc)));
+    const mergedDesc = inc.descriptor || old.descriptor || null;
+    const mergedVerdict = keepOldVerdict ? old.verdict : (inc.verdict || old.verdict || null);
+    const mergedTitle = (inc.title && inc.title !== inc.module) ? inc.title : (old.title || inc.title || "");
+    const updated = Object.assign({}, old, {
+      lnsName: inc.lnsName || old.lnsName,
+      descriptor: mergedDesc,
+      title: mergedTitle,
+      repo: inc.repo || old.repo,
+      isInstallable: !!(old.isInstallable || inc.isInstallable),
+      isInTrust: keepOldVerdict ? old.isInTrust : !!inc.isInTrust,
+      claimsInTrust: !!(old.claimsInTrust || inc.claimsInTrust),
+      programStatus: inc.programStatus || old.programStatus,
+      verdict: mergedVerdict,
+      isVerified: keepOldVerdict ? old.isVerified : !!inc.isVerified,
+    });
+    if (JSON.stringify(updated) !== JSON.stringify(old)) changed = true;
+    next[i] = updated;
+    byAddress[updated.address] = updated;
+  }
+  return { items: next, byAddress: byAddress, changed: changed, matched: matched };
+}
+
+/** Whether a detail call that timed out behind an in-flight list call should be retried once. */
+export function shouldRetryDetail(code, retried, behindList) {
+  return code === "timeout" && !retried && !!behindList;
 }
 
 /** A listed item in one shape, whichever call it came from. */
@@ -505,7 +563,8 @@ export function wantsAllPages(query, filter) {
   return String(query || "") !== "" || (filter || "all") !== "all";
 }
 
-/** The line above the list. `st`: {loading, problem, query, filter, shown, items, total, next, all}
+/** The line above the list. `st`: {loading, problem, query, filter, shown, items, total, next, all,
+ *  checkingNames, checkedNames, namesTotal}
  *  (counts are numbers; `all` = the list reads every page while searching or filtering). */
 export function listStatus(st) {
   if (st.problem) return clean(st.problem);
@@ -513,6 +572,13 @@ export function listStatus(st) {
   if (st.loading && !st.items) return "Reading the registry…";
   if (st.loading) return narrowing ? `Searching the whole registry: ${st.items} entries read so far…` : `Reading more: ${st.items} of ${st.total} entries…`;
   const scope = !narrowing ? "" : st.next ? ` in the newest ${st.items} entries only (More reads older ones)` : st.all === false ? "" : " (the whole registry)";
+  if (st.checkingNames) {
+    const checked = Number(st.checkedNames || 0);
+    const ofTotal = Number(st.namesTotal || st.items || st.total || 0);
+    const checking = `Checking names: ${checked} of ${ofTotal}…`;
+    if (st.query) return `${st.shown} matching “${clean(st.query)}”${scope} · ${checking}`;
+    return checking;
+  }
   if (st.query) return `${st.shown} matching “${clean(st.query)}”${scope}`;
   if (narrowing) return `${st.shown} shown${scope}`;
   return `${st.items} of ${st.total} entries, newest first`;
@@ -527,15 +593,120 @@ export function emptyText(st) {
   return "Nothing matches.";
 }
 
-/** Whether a row matches the search box: every word in its name, title, description, LNS name, tags or author. */
-export function matchesQuery(u, query) {
-  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return true;
+/** Normalise search text: lower case; `_`, `-`, `.`, `/` count as spaces. */
+function searchNorm(s) {
+  return String(s === undefined || s === null ? "" : s)
+    .toLowerCase()
+    .replace(/[_\-./]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function searchWords(s) {
+  const t = searchNorm(s);
+  return t ? t.split(" ") : [];
+}
+
+function hasWordPrefix(words, qw) {
+  for (let i = 0; i < words.length; i++) {
+    if (words[i].indexOf(qw) === 0) return true;
+  }
+  return false;
+}
+
+/** Scores a unified row against `query` (0 for no match).
+ *  Normalises to lower case with `_`, `-`, `.`, `/` as spaces; every query word must match the
+ *  start of some word in the searchable fields. Never searches trust holder text or catalog URL,
+ *  and excludes the boilerplate tags `app` and `in-trust`.
+ *  Weights: exact module/title/LNS name = 100; word of those = 50; program id prefix (4+ chars) = 40;
+ *  developer = 30; description, note, repository owner/name and tags = 10. */
+export function rankQuery(u, query) {
+  const qNorm = searchNorm(query);
+  if (!qNorm || !u) return 0;
+  const qWords = qNorm.split(" ");
   const e = u.entry || {};
   const d = u.descriptor || {};
-  const hay = [u.module, u.title, u.lnsName, u.program, e.description, e.author, e.author_label, d.description, d.developer, d.repo]
-    .concat(list(e.tags)).map((x) => String(x === undefined || x === null ? "" : x)).join(" ").toLowerCase();
-  return words.every((w) => hay.indexOf(w) >= 0);
+
+  const primaryRaw = [u.module, e.name, u.title, d.title, u.lnsName, d.lns_name];
+  const primaryNorms = [];
+  const primaryWords = [];
+  for (let i = 0; i < primaryRaw.length; i++) {
+    const n = searchNorm(primaryRaw[i]);
+    if (n && primaryNorms.indexOf(n) < 0) {
+      primaryNorms.push(n);
+      const ws = n.split(" ");
+      for (let j = 0; j < ws.length; j++) primaryWords.push(ws[j]);
+    }
+  }
+
+  const devWords = searchWords(d.developer);
+
+  const secondaryWords = [];
+  const pushSecondary = (s) => {
+    const ws = searchWords(s);
+    for (let i = 0; i < ws.length; i++) secondaryWords.push(ws[i]);
+  };
+  pushSecondary(e.description);
+  pushSecondary(d.description);
+  pushSecondary(d.note);
+  const repoRaw = u.repo || d.repo || (e.source && e.source.repo) || "";
+  if (repoRaw) {
+    const pr = parseRepoUrl(repoRaw);
+    if (pr.ok) {
+      pushSecondary(pr.owner);
+      if (pr.repo && pr.repo !== pr.owner) pushSecondary(pr.repo);
+    }
+  }
+  const tags = list(e.tags);
+  for (let i = 0; i < tags.length; i++) {
+    const t = String(tags[i] === undefined || tags[i] === null ? "" : tags[i]).trim().toLowerCase();
+    if (!t || t === "app" || t === "in-trust") continue;
+    pushSecondary(t);
+  }
+
+  const progLower = String(u.program || "").trim().toLowerCase();
+
+  let score = 0;
+  for (let i = 0; i < qWords.length; i++) {
+    const qw = qWords[i];
+    let best = 0;
+    if (hasWordPrefix(primaryWords, qw)) best = 50;
+    if (40 > best && qw.length >= 4 && progLower && progLower.indexOf(qw) === 0) best = 40;
+    if (30 > best && hasWordPrefix(devWords, qw)) best = 30;
+    if (10 > best && hasWordPrefix(secondaryWords, qw)) best = 10;
+    if (best === 0) return 0;
+    score += best;
+  }
+  if (primaryNorms.indexOf(qNorm) >= 0) {
+    score += qWords.length === 1 ? 50 : 100;
+  }
+  return score;
+}
+
+/** Whether a row matches the search box (true for an empty query). */
+export function matchesQuery(u, query) {
+  if (!searchNorm(query)) return true;
+  return rankQuery(u, query) > 0;
+}
+
+/** The visible list: when a query is on, filtered by `rankQuery(u, query) > 0` and ordered by
+ *  score (highest first, then newest). */
+export function shownItems(items, query, unifiedOk) {
+  const arr = list(items);
+  if (!unifiedOk) return arr;
+  if (!searchNorm(query)) return arr;
+  const scored = [];
+  for (let i = 0; i < arr.length; i++) {
+    const u = arr[i];
+    const s = rankQuery(u, query);
+    if (s > 0) scored.push({ u: u, s: s, seq: Number(u && u.seq ? u.seq : 0), idx: i });
+  }
+  scored.sort((a, b) => {
+    if (b.s !== a.s) return b.s - a.s;
+    if (b.seq !== a.seq) return b.seq - a.seq;
+    return a.idx - b.idx;
+  });
+  return scored.map((x) => x.u);
 }
 
 /** Detail rows from an app's lezreg-app/1 descriptor: `[{key, value}]`. */

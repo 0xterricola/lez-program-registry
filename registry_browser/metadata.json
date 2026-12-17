@@ -1,7 +1,7 @@
 {
   "name": "registry_browser",
   "display_name": "Program Registry",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "ui_qml",
   "interface": "universal",
   "category": "developer",
@@ -13,7 +13,7 @@
   "dependencies": [
     {
       "name": "program_registry",
-      "version": ">=0.5.2"
+      "version": ">=0.5.3"
     }
   ],
   "interface_dependencies": [

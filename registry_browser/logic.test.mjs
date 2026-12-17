@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 // Checks the browser's own logic (qml/logic.mjs, which qml/Main.qml imports) without a QML
 // engine. Run with: node registry_browser/logic.test.mjs
 import { programSectionNote, requestLines, clean, requestTitle, shortId, answer, kindOf, kindBadge, freshnessText, idlSummary, labelText, when, changeLines, jobText,
-  FILTERS, accountText, listOptions, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, matchesQuery, descriptorRows,
+  FILTERS, LNS_BATCH_SIZE, accountText, listOptions, mergeByAddress, shouldRetryDetail, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, rankQuery, matchesQuery, shownItems, descriptorRows,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
@@ -104,9 +104,10 @@ const uProg = { address: P, seq: 1, kind: "deployer", entry: { name: "token", ve
 const legacy = { address: P, seq: 4, kind: "deployer", link: { program: P, name: "token", seq: 4 }, entry: { name: "token", version: "2", program: P, author: P, tags: [] } };
 check("filters: the five pills, one list", FILTERS.map((f) => f.label), ["All", "Verified", "Has program", "Installable", "Mine"]);
 check("accountText strips Public/ and refuses junk", [accountText("Public/" + P), accountText(" " + Q + " "), accountText("0OIl"), accountText(null)], [P, Q, "", ""]);
-check("listOptions all", listOptions("all", "", ""), { ok: true, options: { filter: "all", limit: 25, check_lns: true } });
+check("listOptions all defaults to check_lns: false", listOptions("all", "", ""), { ok: true, options: { filter: "all", limit: 25, check_lns: false } });
+check("listOptions background LNS batch", listOptions("all", "Cur", "", { check_lns: true, limit: LNS_BATCH_SIZE }), { ok: true, options: { filter: "all", limit: 8, check_lns: true, after: "Cur" } });
 check("listOptions mine needs an account", listOptions("mine", "", "").ok, false);
-check("listOptions mine with account and cursor", listOptions("mine", "Cur", P).options, { filter: "mine", limit: 25, check_lns: true, after: "Cur", mine_account: P });
+check("listOptions mine with account and cursor", listOptions("mine", "Cur", P).options, { filter: "mine", limit: 25, check_lns: false, after: "Cur", mine_account: P });
 check("listOptions unknown filter falls back to all", listOptions("programs", "", "").options.filter, "all");
 const ua = unified(uApp), up = unified(uProg), ul = unified(legacy);
 check("unified app", [ua.isPureApp, ua.hasProgram, ua.title, ua.module, ua.version, ua.lnsName, ua.kind, ua.alternatives.length, ua.legacy], [true, false, "Bosphorus", "bosphorus_ui", "0.2.0", "bosphorus", "community", 1, false]);
@@ -128,7 +129,7 @@ check("failedLine names the leg", failedLine(leg2).startsWith("Decided by check 
 check("failedLine empty when verified", failedLine({ is_verified: true }), "");
 check("unchecked leg", legRows({ leg1_lns: { status: "unchecked", reason: "rate‮limited" } })[0].text, "Could not be checked: ratelimited");
 check("unknown check code is still shown", checkText("new_check"), "Check new_check failed.");
-check("search matches title, LNS name, tags, description", [matchesQuery(ua, "bosph lending"), matchesQuery(ua, "lns bosphorus"), matchesQuery(up, "defi"), matchesQuery(up, "nft"), matchesQuery(ul, "")], [true, true, true, false, true]);
+check("search matches title, LNS name, tags, description", [matchesQuery(ua, "bosph lending"), matchesQuery(ua, "bosphorus"), matchesQuery(up, "defi"), matchesQuery(up, "nft"), matchesQuery(ul, "")], [true, true, true, false, true]);
 const drows = descriptorRows(uApp.descriptor);
 check("descriptor rows", drows.map((r) => r.key), ["Title", "Repository", "LNS name", "Needs", "Release", "File", "Trust"]);
 check("descriptor rows: no release says so", descriptorRows({ title: "B", release: null }).map((r) => r.value), ["B", "none yet"]);
@@ -813,6 +814,163 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
   check("qml/Main.qml has no unaccounted dynamic ask() method expressions", unaccounted, []);
   check("every method Main.qml asks for is in RegistryBrowserBackend allowlist", missing, []);
   check("RegistryBrowserBackend allowlist has no unused methods", extra, []);
+}
+
+// ── 0.4.1: Fast list (background LNS batches, retry behind list) & ranked search ──
+{
+  check("0.4.1: LNS_BATCH_SIZE is 8", LNS_BATCH_SIZE, 8);
+  check("0.4.1: listStatus shows Checking names while background LNS runs", [
+    listStatus(st({ items: 31, total: 31, checkingNames: true, checkedNames: 8, namesTotal: 31 })),
+    listStatus(st({ items: 31, total: 31, query: "wallet", shown: 2, checkingNames: true, checkedNames: 8, namesTotal: 31 })),
+  ], [
+    "Checking names: 8 of 31…",
+    "2 matching “wallet” (the whole registry) · Checking names: 8 of 31…",
+  ]);
+  check("0.4.1: shouldRetryDetail retries timeout once only when behind a list call", [
+    shouldRetryDetail("timeout", false, true),
+    shouldRetryDetail("timeout", true, true),
+    shouldRetryDetail("timeout", false, false),
+    shouldRetryDetail("no_module", false, true),
+  ], [true, false, false, false]);
+
+  // mergeByAddress updates verdicts/descriptors in place and preserves bound verified verdicts.
+  const rowA = unified({ address: "AddrA", seq: 10, module: "chess_ui", title: "chess_ui", is_pure_app: true, entry: { name: "chess_ui", idl: { sha256: "ha" } }, verdict: null });
+  const rowB = unified({ address: "AddrB", seq: 9, module: "names_ui", title: "Names Wallet", is_pure_app: true, is_verified: true, entry: { name: "names_ui", idl: { sha256: "hb" } },
+    verdict: { status: "verified", is_verified: true, binding: { entry: "AddrB", module: "names_ui", descriptor_sha256: "hb" } } });
+  const incA = unified({ address: "AddrA", seq: 10, module: "chess_ui", title: "Chess", lns_name: "chess", is_pure_app: true, is_in_trust: true,
+    entry: { name: "chess_ui", idl: { sha256: "ha" } }, descriptor: { module: "chess_ui", title: "Chess" }, verdict: { status: "held_in_trust", is_verified: false } });
+  const incBWeak = unified({ address: "AddrB", seq: 9, module: "names_ui", title: "Names Wallet", is_pure_app: true, is_verified: false,
+    entry: { name: "names_ui", idl: { sha256: "hb" } }, verdict: { status: "unchecked", is_verified: false } });
+  const incExtra = unified({ address: "AddrC", seq: 8, module: "other", is_pure_app: true });
+  const m1 = mergeByAddress([rowA, rowB], [incA, incBWeak, incExtra]);
+  check("0.4.1: mergeByAddress merges by address, keeps order/length, keeps bound verified verdict", [
+    m1.changed,
+    m1.matched,
+    m1.items.map((x) => x.address),
+    m1.items[0].title,
+    m1.items[0].verdict.status,
+    m1.items[0].isInTrust,
+    m1.items[1].isVerified,
+    m1.items[1].verdict.status,
+  ], [true, 2, ["AddrA", "AddrB"], "Chess", "held_in_trust", true, true, "verified"]);
+  const m2 = mergeByAddress(m1.items, [incA]);
+  check("0.4.1: mergeByAddress reports changed: false when nothing changed", m2.changed, false);
+
+  // Ranked search (rankQuery + shownItems)
+  const mkApp = (o) => unified(Object.assign({
+    address: "E_" + o.module,
+    seq: o.seq || 1,
+    is_pure_app: true,
+    module: o.module,
+    title: o.title || o.module,
+    lns_name: o.lns_name || "",
+    entry: {
+      name: o.module,
+      program: o.program || APP_ID,
+      description: o.entryDesc || "",
+      tags: o.tags || ["app"],
+      source: { repo: o.repo || "" },
+    },
+    descriptor: {
+      module: o.module,
+      title: o.descTitle || o.title || "",
+      developer: o.developer || "",
+      description: o.desc || "",
+      note: o.note || "",
+      repo: o.repo || "",
+      catalog: o.catalog || "",
+      trust: o.holder ? { in_trust: true, holder: o.holder, claim_repo: o.repo || "" } : null,
+    },
+  }, o.extra || {}));
+
+  const namesWallet = mkApp({
+    module: "names_ui", title: "Names Wallet", lns_name: "names", seq: 20,
+    developer: "jefdiesel", desc: "Register and manage LNS names and LEZ accounts",
+    repo: "https://github.com/jefdiesel/logos-names", tags: ["app", "wallet", "lns"],
+  });
+  const eWallet = mkApp({
+    module: "e_wallet_ui", title: "e_wallet_ui", lns_name: "ewallet", seq: 25,
+    desc: "Simple LEZ wallet with LNS names support",
+    repo: "https://github.com/someone/e-wallet", tags: ["app", "in-trust"],
+    holder: "the Names Wallet apps directory",
+  });
+  const parallelShelf = mkApp({
+    module: "parallel_shelf", title: "Parallel Shelf", lns_name: "shelf", seq: 18,
+    desc: "Notes and bookmarks", tags: ["app", "in-trust"],
+    holder: "the Names Wallet apps directory",
+    catalog: "https://nameswallet.app/basecamp/logos-repo.json",
+  });
+  const chessApp = mkApp({
+    module: "chess_ui", title: "Chess", lns_name: "chess", seq: 30,
+    desc: "Play chess on Logos", note: "Supports blitz mode",
+    repo: "https://github.com/alice/logos-chess", tags: ["app", "in-trust", "game"],
+    holder: "the Names Wallet apps directory",
+    catalog: "https://wallet.example/basecamp/logos-repo.json",
+  });
+  const progEntry = unified({
+    address: P, seq: 5, kind: "deployer", has_program: true, is_pure_app: false,
+    module: "vest", title: "vest", program: P,
+    entry: { name: "vest", program: P, description: "Token vesting", tags: ["defi"] },
+  });
+
+  const catalog = [chessApp, eWallet, namesWallet, parallelShelf, progEntry];
+
+  check("0.4.1 search: 'wallet' does not match in-trust entry via holder text or catalog URL", [
+    rankQuery(chessApp, "wallet"),
+    rankQuery(parallelShelf, "wallet"),
+    rankQuery(chessApp, "nameswallet"),
+    rankQuery(chessApp, "directory"),
+  ], [0, 0, 0, 0]);
+  check("0.4.1 search: 'names wallet' puts Names Wallet first",
+    shownItems(catalog, "names wallet", true).map((u) => u.module),
+    ["names_ui", "e_wallet_ui"]);
+  check("0.4.1 search: 'e-wallet' and 'e wallet' both find e_wallet_ui", [
+    rankQuery(eWallet, "e-wallet") > 0,
+    rankQuery(eWallet, "e wallet") > 0,
+    rankQuery(eWallet, "e-wallet") === rankQuery(eWallet, "e wallet"),
+    shownItems(catalog, "e-wallet", true).map((u) => u.module),
+    shownItems(catalog, "e wallet", true).map((u) => u.module),
+  ], [true, true, true, ["e_wallet_ui"], ["e_wallet_ui"]]);
+  check("0.4.1 search: 'shelf' finds parallel_shelf",
+    shownItems(catalog, "shelf", true).map((u) => u.module),
+    ["parallel_shelf"]);
+  check("0.4.1 search: 'chess' finds chess_ui",
+    shownItems(catalog, "chess", true).map((u) => u.module),
+    ["chess_ui"]);
+  check("0.4.1 search: 'zz' finds nothing",
+    shownItems(catalog, "zz", true),
+    []);
+
+  // Exact weights verification.
+  const chessWordOnly = mkApp({ module: "chess_ui", title: "chess_ui", descTitle: "", lns_name: "" });
+  check("0.4.1 search weights: exact=100, word=50, prog4+=40, dev=30, desc/note/repo/tag=10", [
+    rankQuery(chessApp, "chess"),        // exact title/lns = 100
+    rankQuery(chessWordOnly, "chess"),   // word of module = 50
+    rankQuery(progEntry, "6ywh"),        // program id 4-char prefix = 40
+    rankQuery(progEntry, "6yw"),         // <4 chars program id = 0
+    rankQuery(progEntry, "8dnos"),       // non-prefix substring of program id = 0
+    rankQuery(namesWallet, "jefdiesel"), // developer = 30
+    rankQuery(chessApp, "blitz"),        // note = 10
+    rankQuery(chessApp, "alice"),        // repo owner = 10
+    rankQuery(chessApp, "game"),         // tag = 10
+    rankQuery(chessApp, "app"),          // excluded tag = 0
+    rankQuery(chessApp, "in-trust"),     // excluded tag = 0
+    rankQuery(chessApp, "github"),       // repo host excluded = 0
+    rankQuery(chessApp, "https"),        // repo scheme excluded = 0
+  ], [100, 50, 40, 0, 0, 30, 10, 10, 10, 0, 0, 0, 0]);
+
+  // Tie-break: equal scores order newest (higher seq) first.
+  const tieOld = mkApp({ module: "foo_a", seq: 3, desc: "alpha tool" });
+  const tieNew = mkApp({ module: "foo_b", seq: 9, desc: "alpha tool" });
+  check("0.4.1 search tie-break: highest score then newest",
+    shownItems([tieOld, tieNew], "alpha", true).map((u) => u.module),
+    ["foo_b", "foo_a"]);
+
+  // Main.qml static checks for 0.4.1 fast list + debounced search.
+  check("0.4.1 Main.qml: 250 ms search debounce timer wired to searchField.onEdited",
+    /id:\s*searchDebounceTimer[\s\S]*?interval:\s*250/.test(mainQmlSrc) && /onEdited:\s*searchDebounceTimer\.restart\(\)/.test(mainQmlSrc), true);
+  check("0.4.1 Main.qml: uses Logic.shownItems, Logic.mergeByAddress, and Logic.shouldRetryDetail",
+    mainQmlSrc.includes("Logic.shownItems(") && mainQmlSrc.includes("Logic.mergeByAddress(") && mainQmlSrc.includes("Logic.shouldRetryDetail("), true);
 }
 
 console.log(failures ? `${failures} FAILED` : "all ok");

@@ -55,6 +55,7 @@ fn fake_node(reply: Reply) -> String {
 fn config(api: String) -> FetchConfig {
     FetchConfig {
         storage_api: Some(api),
+        mirrors: Vec::new(),
         cache_dir: None,
         byo_dirs: Vec::new(),
         pin_peers: Vec::new(),
