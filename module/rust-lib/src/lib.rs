@@ -970,7 +970,7 @@ impl ProgramRegistry {
             }
             s.clone_into(&mut self.storage_api);
         }
-        if let Some(list) = v.get("blob_mirrors") {
+        if let Some(list) = v.get("blob_mirrors").filter(|x| !x.is_null()) {
             let list = list.as_array().ok_or("blob_mirrors must be a list of https:// URLs ending in '/'")?;
             if list.len() > MAX_BLOB_MIRRORS {
                 return Err(format!("blob_mirrors accepts at most {MAX_BLOB_MIRRORS} URLs"));
@@ -1009,8 +1009,10 @@ impl ProgramRegistry {
 
     /// The settings as set (defaults left out, so a default never gets pinned in the file).
     fn settings(&self) -> Value {
+        // The default mirror list is left out, so a later default reaches existing installs.
+        let mirrors = if self.blob_mirrors == default_blob_mirrors() { Value::Null } else { json!(self.blob_mirrors) };
         json!({"sequencer": self.sequencer, "registry": self.registry.map(|r| r.to_base58()), "storage_api": self.storage_api,
-               "blob_mirrors": self.blob_mirrors,
+               "blob_mirrors": mirrors,
                "lns": self.lns.map(|l| l.to_base58()), "basecamp_data": self.basecamp_data.as_ref().map(|d| d.display().to_string()),
                "cli": self.cli.as_ref().map(|d| d.display().to_string()),
                "registry_images": self.registry_images.iter().map(hex::encode).collect::<Vec<_>>()})
