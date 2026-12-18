@@ -452,10 +452,11 @@ fn try_storage_node(r: &ContentRef, cfg: &FetchConfig) -> Result<Vec<u8>, IdlSta
             Err(StorageError::TooLarge { .. }) => {
                 return Err(IdlStatus::Unavailable(Unavailable::TooLarge));
             }
-            // Unreachable node (connection refused or no reply on the first try): stop at once
-            // without sleeping on backoff so mirrors can answer immediately.
+            // Unreachable node (connection refused or no reply on the first try): when retries
+            // are configured, probe once and stop without sleeping on backoff so mirrors can
+            // answer immediately. With a single attempt there is no backoff to skip.
             Err(e @ (StorageError::Unreachable(_) | StorageError::Timeout { .. }))
-                if attempt == 0 && node.info().is_err() =>
+                if attempt == 0 && attempts > 1 && node.info().is_err() =>
             {
                 let msg = e.to_string();
                 return Err(IdlStatus::Unavailable(
@@ -1186,5 +1187,52 @@ mod tests {
         let (code302, body302) = client.fetch_raw(&format!("http://{addr}/redirect"), MAX_IDL).unwrap();
         assert_eq!((code302, body302.is_empty()), (302, true), "redirects are not followed");
         assert!(client.fetch_raw(&format!("http://{addr}/big"), MAX_IDL).is_err(), "bodies over MAX_IDL are refused");
+    }
+
+    #[test]
+    fn single_attempt_skips_extra_node_info_probe_on_hung_node() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let r = reference(IDL);
+        let base = "https://mirror.example/blob/";
+        let hex_hash = hex::encode(r.sha256);
+        let http = RawFake(vec![(format!("{base}{hex_hash}"), IDL.to_vec())], Default::default());
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_bg = Arc::clone(&accepted);
+        let _silent = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten().take(4) {
+                accepted_bg.fetch_add(1, Ordering::SeqCst);
+                held.push(stream);
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        });
+
+        let cfg = FetchConfig {
+            storage_api: Some(format!("http://{addr}/api/storage/v1")),
+            mirrors: vec![base.to_owned()],
+            cache_dir: None,
+            byo_dirs: vec![],
+            pin_peers: vec![],
+            backoff: Vec::new(),
+            timeouts: crate::storage::Timeouts {
+                manifest: Duration::from_millis(150),
+                stream: Duration::from_millis(150),
+                dial: Duration::from_millis(150),
+            },
+            git_fallback: false,
+        };
+        let (bytes, src) = ladder_with(&r, &cfg, &http).expect("falls through to mirror");
+        assert_eq!(bytes, IDL);
+        assert_eq!(src, IdlSource::Mirror(base.to_owned()));
+        assert_eq!(
+            accepted.load(Ordering::SeqCst),
+            1,
+            "single attempt (empty backoff) must not make an extra node.info() probe"
+        );
     }
 }
