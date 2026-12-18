@@ -988,5 +988,69 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
     mainQmlSrc.includes("Logic.shownItems(") && mainQmlSrc.includes("Logic.mergeByAddress(") && mainQmlSrc.includes("Logic.shouldRetryDetail("), true);
 }
 
+// ── 0.4.2: R041 review fixes ──
+{
+  // Finding 1 (#2): LNS-only batch must never replace a full check_app verdict (checked_at or mismatch).
+  const baseRow = unified({
+    address: "AddrM", seq: 12, module: "demo_ui", title: "Demo", lns_name: "demo",
+    is_pure_app: true, is_verified: false,
+    entry: { name: "demo_ui", idl: { sha256: "hm" } },
+    verdict: null,
+  });
+  // Sequence 1 (in-flight race): check_app returns mismatch with checked_at, then stale LNS batch returns unchecked.
+  const mismatchTimed = withVerdict(baseRow, {
+    status: "mismatch", is_verified: false, checked_at: 1700000001000,
+    failed_leg: "leg3_release", failed_check: "file_hash_mismatch",
+    binding: { entry: "AddrM", module: "demo_ui", descriptor_sha256: "hm" },
+  });
+  const lnsUnchecked = unified({
+    address: "AddrM", seq: 12, module: "demo_ui", title: "Demo", lns_name: "demo",
+    is_pure_app: true, is_verified: false,
+    entry: { name: "demo_ui", idl: { sha256: "hm" } },
+    verdict: { status: "unchecked", is_verified: false, failed_leg: "leg1_lns" },
+  });
+  const seq1 = mergeByAddress([mismatchTimed], [lnsUnchecked]);
+  check("0.4.2 #2 seq 1: late LNS unchecked does not overwrite check_app mismatch", [
+    seq1.items[0].verdict.status,
+    seq1.items[0].verdict.failed_check,
+    seq1.items[0].isVerified,
+  ], ["mismatch", "file_hash_mismatch", false]);
+
+  // Sequence 2 (local .lgx check): uncached mismatch (even without checked_at) is not wiped by later LNS batch.
+  const mismatchLocal = withVerdict(baseRow, {
+    status: "mismatch", is_verified: false,
+    failed_leg: "leg3_release", failed_check: "root_mismatch",
+  });
+  const seq2 = mergeByAddress([mismatchLocal], [lnsUnchecked]);
+  check("0.4.2 #2 seq 2: subsequent LNS batch does not overwrite local .lgx mismatch", [
+    seq2.items[0].verdict.status,
+    seq2.items[0].verdict.failed_check,
+    seq2.items[0].isVerified,
+  ], ["mismatch", "root_mismatch", false]);
+
+  // Full check_app verdict with checked_at (e.g. listed/metadata_missing) also beats LNS-only unchecked.
+  const fullListed = withVerdict(baseRow, {
+    status: "listed", is_verified: false, checked_at: 1700000002000,
+    failed_leg: "leg2_metadata", failed_check: "metadata_missing",
+    binding: { entry: "AddrM", module: "demo_ui", descriptor_sha256: "hm" },
+  });
+  const seqListed = mergeByAddress([fullListed], [lnsUnchecked]);
+  check("0.4.2 #2: LNS unchecked does not overwrite full check_app verdict carrying checked_at", [
+    seqListed.items[0].verdict.status,
+    seqListed.items[0].verdict.failed_check,
+  ], ["listed", "metadata_missing"]);
+
+  // A newer full check_app verdict DOES replace an older check_app verdict.
+  const newerFull = withVerdict(baseRow, {
+    status: "verified_digest", is_verified: true, checked_at: 1700000009000,
+    binding: { entry: "AddrM", module: "demo_ui", descriptor_sha256: "hm" },
+  });
+  const seqNewer = mergeByAddress([mismatchTimed], [newerFull]);
+  check("0.4.2 #2: newer check_app verdict replaces older check_app verdict", [
+    seqNewer.items[0].verdict.status,
+    seqNewer.items[0].isVerified,
+  ], ["verified_digest", true]);
+}
+
 console.log(failures ? `${failures} FAILED` : "all ok");
 process.exit(failures ? 1 : 0);

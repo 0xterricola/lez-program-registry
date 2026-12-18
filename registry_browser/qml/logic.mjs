@@ -300,8 +300,25 @@ export function listOptions(filter, after, account, opts) {
   return { ok: true, options: options };
 }
 
+/** Whether verdict `v` came from a full `check_app` run (carries its check time, or `mismatch`). */
+function isFullCheckVerdict(v) {
+  return !!(v && (Number(v.checked_at) > 0 || v.status === "mismatch"));
+}
+
+/** Whether verdict `v` belongs to card `u` (verified verdicts require a matching binding; other
+ *  verdicts must match `u` if they carry a binding). */
+function verdictMatchesCard(v, u) {
+  if (!v || !u) return false;
+  if (v.is_verified) return verdictBoundTo(v, u);
+  if (!v.binding) return true;
+  const b = v.binding;
+  const e = u.entry || {};
+  return !!(u.address && b.entry === u.address && b.module === (e.name || u.module) && (!e.idl || !e.idl.sha256 || b.descriptor_sha256 === e.idl.sha256));
+}
+
 /** Merges a background LNS-checked batch into the loaded list by address, keeping order and never
- *  downgrading a bound verified verdict (e.g. from Check now). Returns `{items, byAddress, changed, matched}`. */
+ *  replacing a bound verified verdict or a full `check_app` verdict (checked_at or mismatch) with
+ *  an LNS-only verdict. Returns `{items, byAddress, changed, matched}`. */
 export function mergeByAddress(existing, incoming) {
   const cur = list(existing);
   const incList = list(incoming);
@@ -323,7 +340,15 @@ export function mergeByAddress(existing, incoming) {
       continue;
     }
     matched++;
-    const keepOldVerdict = !!(old.verdict && verdictBoundTo(old.verdict, old) && !(inc.verdict && verdictBoundTo(inc.verdict, inc)));
+    const oldFull = isFullCheckVerdict(old.verdict);
+    const oldStrong = !!(old.verdict && (verdictBoundTo(old.verdict, old) || (oldFull && verdictMatchesCard(old.verdict, old))));
+    const incTime = inc.verdict ? Number(inc.verdict.checked_at || 0) : 0;
+    const oldTime = old.verdict ? Number(old.verdict.checked_at || 0) : 0;
+    const incReplacesStrong = !!(inc.verdict && verdictMatchesCard(inc.verdict, inc) && (
+      (incTime > 0 && incTime >= oldTime)
+      || (!oldFull && verdictBoundTo(inc.verdict, inc))
+    ));
+    const keepOldVerdict = oldStrong && !incReplacesStrong;
     const mergedDesc = inc.descriptor || old.descriptor || null;
     const mergedVerdict = keepOldVerdict ? old.verdict : (inc.verdict || old.verdict || null);
     const mergedTitle = (inc.title && inc.title !== inc.module) ? inc.title : (old.title || inc.title || "");
