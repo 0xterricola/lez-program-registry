@@ -337,8 +337,8 @@ Item {
         var sentCursor = lnsCursor
         lnsInFlight = true
         ask("list_unified", [JSON.stringify(o.options)], function(v) {
-            lnsInFlight = false
             if (gen !== root.listGen) return
+            lnsInFlight = false
             var got = (v.items || []).map(function(i) { return Logic.unified(i) })
             var rawBatch = Number(v.raw_count || got.length)
             var merged = Logic.mergeByAddress(items, got)
@@ -366,8 +366,8 @@ Item {
                 lnsQueueTimer.restart()
             }
         }, function(e, code) {
-            lnsInFlight = false
             if (gen !== root.listGen) return
+            lnsInFlight = false
             lnsActive = false
         }, 60000, { background: true })
     }

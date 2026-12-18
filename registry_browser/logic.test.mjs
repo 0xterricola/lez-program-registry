@@ -1050,6 +1050,13 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
     seqNewer.items[0].verdict.status,
     seqNewer.items[0].isVerified,
   ], ["verified_digest", true]);
+
+  // Finding 2 (#3): runNextLnsBatch checks gen !== root.listGen before clearing lnsInFlight in both callbacks.
+  const lnsBatchBody = (mainQmlSrc.match(/function runNextLnsBatch\(\)[\s\S]*?\n    \}/) || [""])[0];
+  check("0.4.2 #3: runNextLnsBatch checks listGen before clearing lnsInFlight in both callbacks", [
+    /ask\("list_unified"[\s\S]*?function\(v\)\s*\{\s*if \(gen !== root\.listGen\) return\s*lnsInFlight = false/.test(lnsBatchBody),
+    /function\(e,\s*code\)\s*\{\s*if \(gen !== root\.listGen\) return\s*lnsInFlight = false/.test(lnsBatchBody),
+  ], [true, true]);
 }
 
 console.log(failures ? `${failures} FAILED` : "all ok");
