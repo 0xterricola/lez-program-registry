@@ -15,7 +15,7 @@ crate-type = ["staticlib"]
 [dependencies]
 # Local path so the module builds against this repository's SDK offline; pin to the git rev when
 # staging a standalone Nix module build after pushing.
-lezreg-sdk = { git = "https://github.com/jefdiesel/lez-program-registry", rev = "00c2e739071bec7947877845c8d563cca1e42b81", default-features = false }
+lezreg-sdk = { git = "https://github.com/jefdiesel/lez-program-registry", rev = "a070269cb934b08cd998c707c703339773ff6a82", default-features = false }
 serde_json = "1"
 # check_app: HTTPS reads of GitHub (metadata.json, release digests); the SDK's own HTTP client.
 ureq = "3.4.2"
