@@ -686,10 +686,11 @@ export function detailPills(u, resolved) {
 }
 
 /** For a listing the apps directory made in trust for its developer (and not verified): what it
- *  is, in plain words, and how the developer claims it (README, docs/APPS.md, the claim-app issue
- *  form). `{title, text, steps}`, or null for any other entry. Only steps the docs give. */
+ *  is, in plain words, and how the developer claims it (README, docs/APPS.md, the website's
+ *  `.well-known/lns-claim.txt` flow, and the claim-app issue form). `{title, text, steps, url}`,
+ *  or null for any other entry. */
 export function trustListing(u, verdict) {
-  if (!u || !u.claimsInTrust || u.isVerified) return null;
+  if (!u || (!u.claimsInTrust && !u.isInTrust) || u.isVerified) return null;
   const name = u.lnsName ? clean(u.lnsName) : "";
   const module = clean(u.module);
   let text = "The apps directory listed this app from its public repository so people can find it, and keeps the listing in trust for the app's developer, who has not claimed it yet. "
@@ -697,8 +698,11 @@ export function trustListing(u, verdict) {
   if (u.author) text += ` (The entry says this of itself, with its "in-trust" tag; it was written by account ${shortId(u.author)}.)`;
   const steps = [];
   steps.push(`1. Register your LNS name in the Names Wallet${name ? ` (this listing suggests lns://${name}; a name you already hold works too)` : ""}.`);
-  const held = verdict && (verdict.failed_check === "lns_held_in_trust" || (verdict.leg1_lns && verdict.leg1_lns.check === "lns_held_in_trust"));
-  if (held && name) steps.push(`   lns://${name} is held in trust for you: commit .well-known/lns-claim.txt containing "transfer lns:${name} to <your account id>" and the directory moves the name to you for free.`);
+  if (name) {
+    steps.push(`   To claim lns://${name} for free if the directory holds it in trust: commit .well-known/lns-claim.txt on your repository's default branch containing "transfer lns:${name} to <your account id>" (no GitHub issue needed).`);
+  } else {
+    steps.push(`   If your LNS name is held in trust for you: commit .well-known/lns-claim.txt on your repository's default branch containing "transfer lns:<your name> to <your account id>" and the directory transfers it to you for free.`);
+  }
   steps.push(`2. Put "author": "lns:<your name>" in metadata.json on your repository's default branch, and publish a release with its .lgx.`);
   steps.push(`3. Vouch for the release from your name: lezreg app record <your .lgx> --upload prints a names set-text line; run it (your name signs it).`);
   if (u.hasProgram && u.program) steps.push(`   Its own LEZ program, if you deployed it: lezreg adopt ${clean(u.program)} registers you as its deployer (header key in your wallet).`);
@@ -929,14 +933,44 @@ export function matchesQuery(u, query) {
 
 /** The visible list: when a query is on, filtered by `rankQuery(u, query) > 0` and ordered by
  *  score (highest first, then newest). */
-/** The filter pills, applied in the app over the list it already read (no module call per click):
- *  the same rules as the module's filters. Mine with no account shows nothing. */
+/** Whether an entry can be installed from a Basecamp repository (a validated `https://` catalog
+ *  URL). Manual `.lgx`-only listings without a repository are excluded from the Installable pill. */
+function canInstallFromRepo(u) {
+  if (!u || u.isDelisted) return false;
+  if (u.descriptor) {
+    const rawCatalog = u.descriptor.catalog !== undefined && u.descriptor.catalog !== null ? String(u.descriptor.catalog) : "";
+    return safeCatalogUrl(rawCatalog) !== "";
+  }
+  return !!u.isInstallable;
+}
+
+/** Whether `account` is the proven on-chain author of entry `u`. */
+export function isEntryAuthor(u, account) {
+  const a = accountText(account);
+  if (!a || !u) return false;
+  const author = (u.entry && u.entry.author) || u.author || "";
+  return author !== "" && author === a;
+}
+
+/** Human-readable name for a Basecamp host platform triple (e.g. `darwin-arm64` -> `macOS (Apple chip)`). */
+export function platformLabel(platform) {
+  const p = String(platform || "").trim().toLowerCase();
+  if (p === "darwin-arm64") return "macOS (Apple chip)";
+  if (p === "darwin-amd64") return "macOS (Intel)";
+  if (p === "linux-amd64") return "Linux (x86-64)";
+  if (p === "linux-arm64") return "Linux (ARM64)";
+  if (p === "windows-amd64") return "Windows (x86-64)";
+  return clean(platform);
+}
+
+/** The filter pills, applied in the app over the list it already read (no module call per click).
+ *  Installable counts only entries with a validated Basecamp repository URL. Mine with no account shows nothing. */
 export function filterItems(items, filter, account) {
   const arr = list(items);
   const key = FILTERS.some((f) => f.key === filter) ? filter : "all";
   if (key === "verified") return arr.filter((u) => !!(u && u.isVerified));
   if (key === "has_program") return arr.filter((u) => !!(u && u.hasProgram));
-  if (key === "installable") return arr.filter((u) => !!(u && u.isInstallable));
+  if (key === "installable") return arr.filter((u) => canInstallFromRepo(u));
   if (key === "mine") {
     const a = accountText(account);
     if (!a) return [];
@@ -1248,7 +1282,7 @@ export function withVerdict(u, v) {
   if (!u.descriptor && vd && (!vd.module || vd.module === u.module)) {
     patch.descriptor = vd;
     if (vd.title && (!u.title || u.title === u.module)) patch.title = String(vd.title);
-    if (vd.catalog || (vd.release && list(vd.release.files).length > 0)) patch.isInstallable = true;
+    if (safeCatalogUrl(vd.catalog || "")) patch.isInstallable = true;
   }
   const next = Object.assign({}, u, patch);
   // Verified only when the verdict is about exactly this entry, its module and the descriptor
@@ -1536,7 +1570,7 @@ export function manageReposOutcome(res) {
 /** Result words for `basecamp.packages.open`. */
 export function openPackagesOutcome(res) {
   if (res && res.ok) {
-    return { tone: "good", text: "Opened Package Manager. Use Install from file with the downloaded .lgx." };
+    return { tone: "good", text: "Opened Package Manager. Use Install Local Package with the downloaded .lgx." };
   }
   return { tone: "warn", text: `Could not open Package Manager (${clean(res && res.error) || "unknown error"}). Open Package Manager from Basecamp's sidebar.` };
 }

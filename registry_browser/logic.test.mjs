@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 // Checks the browser's own logic (qml/logic.mjs, which qml/Main.qml imports) without a QML
 // engine. Run with: node registry_browser/logic.test.mjs
 import { programSectionNote, requestLines, clean, requestTitle, shortId, answer, kindOf, kindBadge, freshnessText, idlSummary, labelText, when, changeLines, jobText,
-  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, clampScrollY, unified, verdictBadge, checkText, legRows, failedLine, rowPills, detailPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
+  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, clampScrollY, unified, verdictBadge, checkText, legRows, failedLine, rowPills, detailPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, isEntryAuthor, platformLabel, descriptorRows,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, applyRepoGuess, ACCOUNT_HELP,
@@ -255,8 +255,8 @@ check("in-trust: a bound held-in-trust verdict keeps its own badge", rowPills(ua
 check("in-trust: a tag is a claim, never the held-in-trust status", shownStatus(trustRow.verdict, trustRow), "listed");
 const tl = trustListing(trustRow, trustRow.verdict);
 check("in-trust: says who listed it and for whom", [tl.title, tl.text.startsWith("The apps directory listed this app from its public repository"), tl.text.includes("who has not claimed it yet"), tl.text.includes(shortId(Q))], ["Listed in trust for its developer", true, true, true]);
-check("in-trust: the claim steps (Names Wallet, metadata author, app record, the issue form)", [tl.steps.length, /Names Wallet/.test(tl.steps[0]), tl.steps[0].includes("lns://yayvesting"), /"author": "lns:<your name>"/.test(tl.steps[1]), /lezreg app record/.test(tl.steps[2]), /Claim my listed app/.test(tl.steps[3]), /lezreg claim vesting_ui/.test(tl.steps[3]), tl.url],
-  [4, true, true, true, true, true, true, "https://github.com/jefdiesel/lez-program-registry/issues/new/choose"]);
+check("in-trust: the claim steps (Names Wallet, .well-known/lns-claim.txt, metadata author, app record, the issue form)", [tl.steps.length, /Names Wallet/.test(tl.steps[0]), tl.steps[0].includes("lns://yayvesting"), tl.steps[1].includes(".well-known/lns-claim.txt"), /"author": "lns:<your name>"/.test(tl.steps[2]), /lezreg app record/.test(tl.steps[3]), /Claim my listed app/.test(tl.steps[4]), /lezreg claim vesting_ui/.test(tl.steps[4]), tl.url],
+  [5, true, true, true, true, true, true, true, "https://github.com/jefdiesel/lez-program-registry/issues/new/choose"]);
 check("in-trust: no adopt step for an app with no program", tl.steps.some((l) => /adopt/.test(l)), false);
 check("in-trust: an app with its own program gets the adopt step", trustListing(Object.assign({}, trustRow, { hasProgram: true, program: P }), null).steps.some((l) => l.includes(`lezreg adopt ${P}`)), true);
 check("in-trust: a name held in trust adds the claim file step", trustListing(trustRow, { failed_check: "lns_held_in_trust" }).steps.some((l) => l.includes(".well-known/lns-claim.txt")), true);
@@ -1416,6 +1416,86 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
       "vest", false,
       "vest", false,
     ]);
+  }
+
+  // 6: Layout checks in Main.qml (Install card before trustBox/checkCard; narrow Back outside Flickable; Clear does not shift Search).
+  {
+    const detailStart = mainQmlSrc.indexOf("id: detail\n");
+    const detailSlice = mainQmlSrc.slice(detailStart, mainQmlSrc.indexOf("id: addFlick"));
+    const idxInstall = detailSlice.indexOf("id: installCard");
+    const idxTrust = detailSlice.indexOf("visible: !!detail.trust");
+    const idxCheck = detailSlice.indexOf("id: checkCard");
+    const idxBack = mainQmlSrc.indexOf('label: "‹ Back to the list"');
+    const idxDetailFlick = mainQmlSrc.indexOf("id: detailFlick");
+    const clearLine = (mainQmlSrc.match(/Action\s*\{\s*label:\s*"Clear"[^\n]*/) || [""])[0];
+    check("0.4.3 #6: layout (Install before trust & Three checks, narrow Back outside Flickable, Clear always in layout)", [
+      idxInstall > 0 && idxTrust > idxInstall && idxCheck > idxInstall,
+      idxBack > 0 && idxBack < idxDetailFlick,
+      !clearLine.includes("visible:") && clearLine.includes("enabledNow:"),
+    ], [true, true, true]);
+  }
+
+  // 7: Wording (Install Local Package, friendly platform labels, repo-only Installable pill, author-only Update/Freeze, Field cursorPosition=0).
+  {
+    check("0.4.3 #7a: uses 'Install Local Package' instead of 'Install from file'", [
+      openPackagesOutcome({ ok: true }).text.includes("Install Local Package"),
+      !openPackagesOutcome({ ok: true }).text.includes("Install from file"),
+      mainQmlSrc.includes("Install Local Package"),
+      !mainQmlSrc.includes("Install from file"),
+    ], [true, true, true, true]);
+
+    check("0.4.3 #7b: platformLabel formats host platform triples in plain words", [
+      platformLabel("darwin-arm64"),
+      platformLabel("linux-amd64"),
+      platformLabel("linux-arm64"),
+      platformLabel("darwin-amd64"),
+      mainQmlSrc.includes("Logic.platformLabel(root.hostPlatform)"),
+    ], ["macOS (Apple chip)", "Linux (x86-64)", "Linux (ARM64)", "macOS (Intel)", true]);
+
+    const repoApp = unified({
+      address: "I1", seq: 10, is_pure_app: true, is_installable: true, module: "chunktech",
+      descriptor: { module: "chunktech", catalog: "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json", release: { version: "0.5.1", files: [{ file: "chunktech.lgx" }] } },
+    });
+    const manualApp = unified({
+      address: "I2", seq: 11, is_pure_app: true, is_installable: true, module: "onesecret_ui",
+      descriptor: { module: "onesecret_ui", catalog: null, release: { version: "0.3.5", files: [{ file: "onesecret_ui-darwin-arm64.lgx" }] } },
+    });
+    const badCatalogApp = unified({
+      address: "I3", seq: 12, is_pure_app: true, is_installable: true, module: "bad_ui",
+      descriptor: { module: "bad_ui", catalog: "http://127.0.0.1/repo.json", release: { version: "0.1.0", files: [{ file: "bad.lgx" }] } },
+    });
+    check("0.4.3 #7c: Installable pill counts only entries with a validated https:// Basecamp repository",
+      filterItems([repoApp, manualApp, badCatalogApp], "installable", "").map((u) => u.module),
+      ["chunktech"]);
+
+    check("0.4.3 #7d: isEntryAuthor gates Update/Freeze controls to the entry's own author", [
+      isEntryAuthor(up, ""),
+      isEntryAuthor(up, Q),
+      isEntryAuthor(up, P),
+      isEntryAuthor(up, "Public/" + P),
+      mainQmlSrc.includes("readonly property bool isAuthor: Logic.isEntryAuthor(u, root.myAccount)"),
+      mainQmlSrc.includes("visible: detail.isAuthor"),
+    ], [false, false, true, true, true, true]);
+
+    check("0.4.3 #7e: Field resets cursorPosition to 0 when unfocused so start of long description is not cut off",
+      /onTextChanged:\s*if\s*\(!activeFocus\)\s*cursorPosition\s*=\s*0/.test(mainQmlSrc),
+      true);
+  }
+
+  // 8: Held-in-trust claim steps always show .well-known/lns-claim.txt (not only when failed_check === 'lns_held_in_trust').
+  {
+    const parallelShelfTrust = unified({
+      address: "PS1", seq: 31, is_pure_app: true, module: "parallel_shelf", title: "Parallel Shelf",
+      lns_name: "parallelshelf", claims_in_trust: true, author: Q,
+      entry: { name: "parallel_shelf", tags: ["app", "in-trust"], author: Q },
+      verdict: { status: "listed", is_verified: false, failed_check: "lns_not_registered", failed_leg: "leg1_lns", leg1_lns: { status: "failed", check: "lns_not_registered" } },
+    });
+    const tlUnreg = trustListing(parallelShelfTrust, parallelShelfTrust.verdict);
+    const tlNull = trustListing(parallelShelfTrust, null);
+    check("0.4.3 #8: held-in-trust listing always shows .well-known/lns-claim.txt claim steps", [
+      tlUnreg.steps.some((s) => s.includes(".well-known/lns-claim.txt") && s.includes("transfer lns:parallelshelf to")),
+      tlNull.steps.some((s) => s.includes(".well-known/lns-claim.txt") && s.includes("transfer lns:parallelshelf to")),
+    ], [true, true]);
   }
 }
 

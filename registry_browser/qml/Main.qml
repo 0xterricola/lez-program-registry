@@ -961,6 +961,7 @@ Item {
         TextInput {
             id: input
             onTextEdited: field.edited()
+            onTextChanged: if (!activeFocus) cursorPosition = 0
             anchors.fill: parent
             anchors.leftMargin: 10
             anchors.rightMargin: 10
@@ -1277,7 +1278,7 @@ Item {
                     onEdited: searchDebounceTimer.restart()
                     onAccepted: { searchDebounceTimer.stop(); root.searchFor(text) } }
             Action { label: "Search"; strong: true; onPressed: { searchDebounceTimer.stop(); root.searchFor(searchField.text) } }
-            Action { label: "Clear"; visible: root.query !== "" || searchField.text !== ""; onPressed: { searchDebounceTimer.stop(); searchField.text = ""; root.searchFor("") } }
+            Action { label: "Clear"; enabledNow: root.query !== "" || searchField.text !== ""; onPressed: { searchDebounceTimer.stop(); searchField.text = ""; root.searchFor("") } }
         }
 
         // The filter pills over the one list; they wrap in a narrow window.
@@ -1439,12 +1440,24 @@ Item {
                 }
             }
 
-            // The entry, or + Add. In one column it takes the whole width, with Back.
+            // The entry, or + Add. In one column it takes the whole width, with a pinned Back button.
             Rectangle {
                 visible: !root.narrow || root.paneOpen
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 radius: 8; color: root.card; border.color: root.line
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 8
+                    Action {
+                        visible: root.narrow && root.paneOpen
+                        label: "‹ Back to the list"
+                        onPressed: root.back()
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
                 Text { textFormat: Text.PlainText;
                     visible: !root.selected && !root.adding
                     anchors.centerIn: parent
@@ -1458,7 +1471,6 @@ Item {
                     id: detailFlick
                     visible: !!root.selected && !root.adding
                     anchors.fill: parent
-                    anchors.margins: 14
                     clip: true
                     contentWidth: width
                     contentHeight: detail.implicitHeight
@@ -1472,13 +1484,13 @@ Item {
                         readonly property string kind: u ? u.kind : ""
                         readonly property bool isApp: !!(u && (u.isPureApp || u.verdict || u.lnsName || u.descriptor))
                         readonly property bool hasProgram: !!(u && u.hasProgram)
+                        readonly property bool isAuthor: Logic.isEntryAuthor(u, root.myAccount)
+                        readonly property string descText: (e && e.description) ? e.description : (u && u.descriptor && u.descriptor.description) ? u.descriptor.description : ""
                         // The live check when it has run, else the list's verdict.
                         readonly property var verdict: root.claim ? root.claim : u ? u.verdict : null
                         readonly property var trust: Logic.trustListing(u, verdict)
                         readonly property var install: Logic.installTarget(u, verdict, root.hostPlatform)
                         readonly property var programApps: Logic.programAppListings(u, root.items)
-
-                        Action { visible: root.narrow; label: "‹ Back to the list"; onPressed: root.back() }
 
                         Flow {
                             id: detailHead
@@ -1509,116 +1521,15 @@ Item {
                         }
                         Text { textFormat: Text.PlainText;
                             Layout.fillWidth: true
-                            visible: !!(detail.e && detail.e.description)
-                            text: detail.e ? Logic.clean(detail.e.description) : ""
+                            visible: detail.descText !== ""
+                            text: Logic.clean(detail.descText)
                             color: root.ink; wrapMode: Text.Wrap; font.family: root.sans; font.pixelSize: root.px(14)
-                        }
-
-                        // Listed by the apps directory for its developer: what that means, and
-                        // how the developer claims it.
-                        Rectangle {
-                            visible: !!detail.trust
-                            Layout.fillWidth: true
-                            implicitHeight: trustCol.implicitHeight + 16
-                            radius: 6; color: Qt.rgba(root.brass.r, root.brass.g, root.brass.b, 0.10); border.color: root.brass
-                            ColumnLayout {
-                                id: trustCol
-                                anchors.fill: parent; anchors.margins: 8; spacing: 5
-                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: detail.trust ? detail.trust.title : ""
-                                       color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
-                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: detail.trust ? detail.trust.text : ""
-                                       color: root.ink; font.family: root.sans; font.pixelSize: root.px(13) }
-                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Are you its developer? Claim it:"
-                                       color: root.ink; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold; Layout.topMargin: 4 }
-                                Repeater {
-                                    model: detail.trust ? detail.trust.steps : []
-                                    Text { textFormat: Text.PlainText; required property var modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData
-                                           color: root.ink; font.family: root.sans; font.pixelSize: root.px(13) }
-                                }
-                                Flow {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-                                    Action { label: "Open the claim form"; strong: true; onPressed: root.openLink(Logic.CLAIM_ISSUE_URL, "detail-trust") }
-                                    Action { label: "Copy its address"; onPressed: root.copyText(Logic.CLAIM_ISSUE_URL, "detail-trust") }
-                                }
-                                NoticeText { at: "detail-trust" }
-                            }
-                        }
-
-                        // An app: the three checks, and which one decided.
-                        Rectangle {
-                            id: checkCard
-                            visible: detail.isApp
-                            Layout.fillWidth: true
-                            implicitHeight: checkCol.implicitHeight + 16
-                            radius: 6; color: root.slate; border.color: root.line
-                            readonly property var badge: Logic.verdictBadge(Logic.shownStatus(detail.verdict, detail.u))
-                            ColumnLayout {
-                                id: checkCol
-                                anchors.fill: parent; anchors.margins: 8; spacing: 5
-                                Flow {
-                                    id: checkHead
-                                    Layout.fillWidth: true
-                                    spacing: 8
-                                    Text { textFormat: Text.PlainText; text: "Three checks"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
-                                    Pill { text: checkCard.badge.text; tone: checkCard.badge.tone; maxWidth: checkHead.width }
-                                    Text { textFormat: Text.PlainText; text: root.claimBusy ? "checking…" : root.claim ? "checked just now" : "from the list"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12); height: 22; verticalAlignment: Text.AlignVCenter }
-                                }
-                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: checkCard.badge.note; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
-                                Text { textFormat: Text.PlainText;
-                                    readonly property string line: Logic.failedLine(detail.verdict, detail.u)
-                                    visible: line !== ""
-                                    Layout.fillWidth: true; wrapMode: Text.Wrap
-                                    text: line
-                                    color: detail.verdict && detail.verdict.status === "mismatch" ? root.alarm : root.ink
-                                    font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold
-                                }
-                                Text { textFormat: Text.PlainText; visible: !detail.verdict; Layout.fillWidth: true; wrapMode: Text.Wrap
-                                       text: "This entry names no LNS name, so no check can pass: it shows as Listed."; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
-                                Repeater {
-                                    model: Logic.legRows(detail.verdict, detail.u)
-                                    GridLayout {
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        columns: root.narrow ? 2 : 3
-                                        columnSpacing: 8
-                                        rowSpacing: 1
-                                        Text { textFormat: Text.PlainText; text: modelData.state === "passed" ? "✓" : modelData.state === "failed" ? (modelData.failed ? "✗" : "!") : modelData.state === "unchecked" ? "!" : "·"
-                                               color: modelData.state === "passed" ? root.good : modelData.state === "failed" ? root.alarm : modelData.state === "unchecked" ? root.brass : root.dim
-                                               font.family: root.sans; font.pixelSize: root.px(14); font.weight: Font.Bold; Layout.alignment: Qt.AlignTop }
-                                        Text { textFormat: Text.PlainText; text: modelData.label; color: root.ink; font.family: root.sans; font.pixelSize: root.px(13); Layout.alignment: Qt.AlignTop
-                                               Layout.preferredWidth: root.narrow ? -1 : 190; Layout.fillWidth: root.narrow; wrapMode: Text.Wrap
-                                               font.weight: modelData.failed ? Font.Bold : Font.Normal }
-                                        Item { visible: root.narrow; implicitWidth: 1 }
-                                        Text { textFormat: Text.PlainText; text: modelData.text + (modelData.failed ? "  ← this check decided" : ""); color: modelData.failed ? root.ink : root.dim
-                                               wrapMode: Text.Wrap; Layout.fillWidth: true; font.family: root.sans; font.pixelSize: root.px(13) }
-                                    }
-                                }
-                                Text { textFormat: Text.PlainText;
-                                    readonly property string line: Logic.fetchedLine(root.claim)
-                                    visible: line !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap
-                                    text: line; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
-                                Repeater {
-                                    model: Logic.claimLines(root.claim)
-                                    Text { textFormat: Text.PlainText; required property var modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData; color: root.ink
-                                           font.family: modelData.indexOf("  ") === 0 ? root.mono : root.sans; font.pixelSize: root.px(13) }
-                                }
-                                Field { id: claimLgxField; Layout.fillWidth: true; monospace: true; text: root.claimLgx; placeholder: "downloaded .lgx on this machine (optional: checks the release files)"
-                                        onAccepted: { root.claimLgx = text; root.checkNow() } }
-                                Flow {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-                                    Action { label: root.claimBusy ? "Checking…" : "Check now"; enabledNow: !root.claimBusy && !!(detail.u && detail.u.lnsName)
-                                             onPressed: { root.unsay("detail-check"); root.claimLgx = claimLgxField.text; root.checkNow(true) } }
-                                    Action { label: "Copy lns://"; visible: !!(detail.u && detail.u.lnsName); onPressed: root.copyText("lns://" + detail.u.lnsName, "detail-check") }
-                                }
-                                NoticeText { at: "detail-check" }
-                            }
                         }
 
                         // Install in Basecamp: opens the app in App Manager via intents_module,
                         // or shows the platform's .lgx files and Package Manager steps when no
-                        // repository is listed.
+                        // repository is listed. Placed before the trust box and Three checks so
+                        // the primary action stays visible above the fold.
                         Rectangle {
                             id: installCard
                             objectName: "registry.installCard"
@@ -1769,7 +1680,7 @@ Item {
                                     }
                                     Text { textFormat: Text.PlainText
                                         Layout.fillWidth: true; wrapMode: Text.Wrap
-                                        text: root.hostPlatform !== "" ? "Package files for " + Logic.clean(root.hostPlatform) + ":" : "Release package files:"
+                                        text: root.hostPlatform !== "" ? "Package files for " + Logic.platformLabel(root.hostPlatform) + ":" : "Release package files:"
                                         color: root.dim; font.family: root.sans; font.pixelSize: root.px(12)
                                     }
                                     Repeater {
@@ -1799,7 +1710,7 @@ Item {
                                     }
                                     Text { textFormat: Text.PlainText
                                         Layout.fillWidth: true; wrapMode: Text.Wrap
-                                        text: "1. Download the .lgx file(s) from the release page and check sha256.\n2. Open Package Manager → Install from file, core module first."
+                                        text: "1. Download the .lgx file(s) from the release page and check sha256.\n2. Open Package Manager → Install Local Package, core module first."
                                         color: root.dim; font.family: root.sans; font.pixelSize: root.px(12)
                                     }
                                     Flow {
@@ -1829,7 +1740,7 @@ Item {
                                     Text { textFormat: Text.PlainText
                                         Layout.fillWidth: true; wrapMode: Text.Wrap
                                         text: detail.install && detail.install.hasOtherPlatformFiles && root.hostPlatform !== ""
-                                            ? "This listing names no Basecamp repository, and has no release package for " + Logic.clean(root.hostPlatform) + "."
+                                            ? "This listing names no Basecamp repository, and has no release package for " + Logic.platformLabel(root.hostPlatform) + "."
                                             : "This listing names no Basecamp repository."
                                         color: root.dim; font.family: root.sans; font.pixelSize: root.px(13)
                                     }
@@ -1848,6 +1759,108 @@ Item {
                                     }
                                 }
                                 NoticeText { at: "detail-install" }
+                            }
+                        }
+
+                        // Listed by the apps directory for its developer: what that means, and
+                        // how the developer claims it.
+                        Rectangle {
+                            visible: !!detail.trust
+                            Layout.fillWidth: true
+                            implicitHeight: trustCol.implicitHeight + 16
+                            radius: 6; color: Qt.rgba(root.brass.r, root.brass.g, root.brass.b, 0.10); border.color: root.brass
+                            ColumnLayout {
+                                id: trustCol
+                                anchors.fill: parent; anchors.margins: 8; spacing: 5
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: detail.trust ? detail.trust.title : ""
+                                       color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: detail.trust ? detail.trust.text : ""
+                                       color: root.ink; font.family: root.sans; font.pixelSize: root.px(13) }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Are you its developer? Claim it:"
+                                       color: root.ink; font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold; Layout.topMargin: 4 }
+                                Repeater {
+                                    model: detail.trust ? detail.trust.steps : []
+                                    Text { textFormat: Text.PlainText; required property var modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData
+                                           color: root.ink; font.family: root.sans; font.pixelSize: root.px(13) }
+                                }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Action { label: "Open the claim form"; strong: true; onPressed: root.openLink(Logic.CLAIM_ISSUE_URL, "detail-trust") }
+                                    Action { label: "Copy its address"; onPressed: root.copyText(Logic.CLAIM_ISSUE_URL, "detail-trust") }
+                                }
+                                NoticeText { at: "detail-trust" }
+                            }
+                        }
+
+                        // An app: the three checks, and which one decided.
+                        Rectangle {
+                            id: checkCard
+                            visible: detail.isApp
+                            Layout.fillWidth: true
+                            implicitHeight: checkCol.implicitHeight + 16
+                            radius: 6; color: root.slate; border.color: root.line
+                            readonly property var badge: Logic.verdictBadge(Logic.shownStatus(detail.verdict, detail.u))
+                            ColumnLayout {
+                                id: checkCol
+                                anchors.fill: parent; anchors.margins: 8; spacing: 5
+                                Flow {
+                                    id: checkHead
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text { textFormat: Text.PlainText; text: "Three checks"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
+                                    Pill { text: checkCard.badge.text; tone: checkCard.badge.tone; maxWidth: checkHead.width }
+                                    Text { textFormat: Text.PlainText; text: root.claimBusy ? "checking…" : root.claim ? "checked just now" : "from the list"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12); height: 22; verticalAlignment: Text.AlignVCenter }
+                                }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: checkCard.badge.note; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
+                                Text { textFormat: Text.PlainText;
+                                    readonly property string line: Logic.failedLine(detail.verdict, detail.u)
+                                    visible: line !== ""
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: line
+                                    color: detail.verdict && detail.verdict.status === "mismatch" ? root.alarm : root.ink
+                                    font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold
+                                }
+                                Text { textFormat: Text.PlainText; visible: !detail.verdict; Layout.fillWidth: true; wrapMode: Text.Wrap
+                                       text: "This entry names no LNS name, so no check can pass: it shows as Listed."; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
+                                Repeater {
+                                    model: Logic.legRows(detail.verdict, detail.u)
+                                    GridLayout {
+                                        required property var modelData
+                                        Layout.fillWidth: true
+                                        columns: root.narrow ? 2 : 3
+                                        columnSpacing: 8
+                                        rowSpacing: 1
+                                        Text { textFormat: Text.PlainText; text: modelData.state === "passed" ? "✓" : modelData.state === "failed" ? (modelData.failed ? "✗" : "!") : modelData.state === "unchecked" ? "!" : "·"
+                                               color: modelData.state === "passed" ? root.good : modelData.state === "failed" ? root.alarm : modelData.state === "unchecked" ? root.brass : root.dim
+                                               font.family: root.sans; font.pixelSize: root.px(14); font.weight: Font.Bold; Layout.alignment: Qt.AlignTop }
+                                        Text { textFormat: Text.PlainText; text: modelData.label; color: root.ink; font.family: root.sans; font.pixelSize: root.px(13); Layout.alignment: Qt.AlignTop
+                                               Layout.preferredWidth: root.narrow ? -1 : 190; Layout.fillWidth: root.narrow; wrapMode: Text.Wrap
+                                               font.weight: modelData.failed ? Font.Bold : Font.Normal }
+                                        Item { visible: root.narrow; implicitWidth: 1 }
+                                        Text { textFormat: Text.PlainText; text: modelData.text + (modelData.failed ? "  ← this check decided" : ""); color: modelData.failed ? root.ink : root.dim
+                                               wrapMode: Text.Wrap; Layout.fillWidth: true; font.family: root.sans; font.pixelSize: root.px(13) }
+                                    }
+                                }
+                                Text { textFormat: Text.PlainText;
+                                    readonly property string line: Logic.fetchedLine(root.claim)
+                                    visible: line !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: line; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
+                                Repeater {
+                                    model: Logic.claimLines(root.claim)
+                                    Text { textFormat: Text.PlainText; required property var modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; text: modelData; color: root.ink
+                                           font.family: modelData.indexOf("  ") === 0 ? root.mono : root.sans; font.pixelSize: root.px(13) }
+                                }
+                                Field { id: claimLgxField; Layout.fillWidth: true; monospace: true; text: root.claimLgx; placeholder: "downloaded .lgx on this machine (optional: checks the release files)"
+                                        onAccepted: { root.claimLgx = text; root.checkNow() } }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Action { label: root.claimBusy ? "Checking…" : "Check now"; enabledNow: !root.claimBusy && !!(detail.u && detail.u.lnsName)
+                                             onPressed: { root.unsay("detail-check"); root.claimLgx = claimLgxField.text; root.checkNow(true) } }
+                                    Action { label: "Copy lns://"; visible: !!(detail.u && detail.u.lnsName); onPressed: root.copyText("lns://" + detail.u.lnsName, "detail-check") }
+                                }
+                                NoticeText { at: "detail-check" }
                             }
                         }
 
@@ -2001,29 +2014,35 @@ Item {
                             }
                         }
 
-                        // Spending on a sequencer that is not on this machine needs an explicit yes.
-                        Tick { visible: root.remote; Layout.fillWidth: true; alarming: true; checked: root.remoteOk; onToggled: root.remoteOk = !root.remoteOk
-                               label: "Changes here spend real funds on " + Logic.clean(root.config ? root.config.sequencer : "") }
+                        // Author tools: shown only when your account is this entry's proven author.
+                        ColumnLayout {
+                            visible: detail.isAuthor
+                            Layout.fillWidth: true
+                            spacing: 8
+                            // Spending on a sequencer that is not on this machine needs an explicit yes.
+                            Tick { visible: root.remote; Layout.fillWidth: true; alarming: true; checked: root.remoteOk; onToggled: root.remoteOk = !root.remoteOk
+                                   label: "Changes here spend real funds on " + Logic.clean(root.config ? root.config.sequencer : "") }
 
-                        // Author tools: prepared by the module, signed by your lezreg wallet.
-                        Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "If your lezreg wallet is this entry's author"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold; Layout.topMargin: 8 }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            Field { id: versionField; Layout.preferredWidth: root.narrow ? 90 : 120; text: root.editVersion; placeholder: "version" }
-                            Field { id: descField; Layout.fillWidth: true; text: root.editDescription; placeholder: "description" }
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            Action {
-                                label: "Update…"
-                                enabledNow: !!detail.e && !detail.e.frozen
-                                onPressed: root.prepare("prepare_update", { version: versionField.text.trim(), description: descField.text })
+                            // Author tools: prepared by the module, signed by your lezreg wallet.
+                            Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Author tools (signed by your lezreg wallet)"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold; Layout.topMargin: 8 }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Field { id: versionField; Layout.preferredWidth: root.narrow ? 90 : 120; text: root.editVersion; placeholder: "version" }
+                                Field { id: descField; Layout.fillWidth: true; text: root.editDescription; placeholder: "description" }
                             }
-                            Action { label: "Freeze…"; grave: true; enabledNow: !!detail.e && !detail.e.frozen; onPressed: root.prepare("prepare_freeze", {}) }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Action {
+                                    label: "Update…"
+                                    enabledNow: !!detail.e && !detail.e.frozen
+                                    onPressed: root.prepare("prepare_update", { version: versionField.text.trim(), description: descField.text })
+                                }
+                                Action { label: "Freeze…"; grave: true; enabledNow: !!detail.e && !detail.e.frozen; onPressed: root.prepare("prepare_freeze", {}) }
+                            }
+                            NoticeText { at: "detail-author" }
                         }
-                        NoticeText { at: "detail-author" }
 
                         // The confirm sheet.
                         Rectangle {
@@ -2088,7 +2107,6 @@ Item {
                     onContentHeightChanged: if (root.addFollow) contentY = Math.max(0, contentHeight - height)
                     onMovementStarted: root.addFollow = false
                     anchors.fill: parent
-                    anchors.margins: 14
                     clip: true
                     contentWidth: width
                     contentHeight: addCol.implicitHeight
@@ -2098,7 +2116,6 @@ Item {
                         width: parent.width
                         spacing: 10
 
-                        Action { visible: root.narrow; label: "‹ Back to the list"; onPressed: root.back() }
                         RowLayout {
                             Layout.fillWidth: true
                             Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: "Add an app or a program"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
@@ -2286,6 +2303,8 @@ Item {
                                    color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
                             Action { label: "Copy"; onPressed: root.copyText(root.uploadedLine, "add-sheet") }
                         }
+                    }
+                }
                     }
                 }
             }
