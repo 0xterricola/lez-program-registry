@@ -1,0 +1,7 @@
+{
+  "name": "registry_browser",
+  "display_name": "Program Registry",
+  "author": "lns:nameswallet",
+  "description": "The Basecamp app for the LEZ Program Registry: browse, search, check and install the programs and apps listed on LEZ. This file names the publisher (lns:nameswallet) for the registry's own repository check. The app's metadata is registry_browser/metadata.json and the module's is module/metadata.json.",
+  "repository": "https://github.com/jefdiesel/lez-program-registry"
+}
