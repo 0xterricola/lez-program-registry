@@ -98,31 +98,37 @@ of program (`docs/CYCLES.md`).
   (needs the risc0 guest toolchain; `cycles_match_docs_cycles_md` checks `docs/CYCLES.md`), and
   `node --test` (JS SDK and the browser's logic). The module's tests run in `module.yml`. The full
   list is README §Tests.
-- The Basecamp module (`module/`, `program_registry` 0.5.3) and its app (`registry_browser`
-  0.4.1, needs module >= 0.5.3; both pinned to `logos-module-builder` `c1572d8` for Basecamp
+- The Basecamp module (`module/`, `program_registry` 0.5.4) and its app (`registry_browser`
+  0.4.2, needs module >= 0.5.4; both pinned to `logos-module-builder` `c1572d8` for Basecamp
   0.4.2; one column with Back below about 760 px of content; render it
   with `registry_browser/tools/render.py`, which also probes every item for running past the
   window's right edge, from answers built by `tools/answers_from_list.py` out of a read-only
-  `lezreg --network testnet list --json`): `program_registry` 0.5.3 reports `"platform"` and
+  `lezreg --network testnet list --json`): `program_registry` 0.5.4 reports `"platform"` and
   `"blob_mirrors"` in `config_get` (`blob_mirrors`: list of up to 4 `https://` base URLs ending in
   `/`, validated like `storage_api`, default `["https://registry.nameswallet.app/blob/"]`, editable
   via `config_set` by trusted callers and passed into every `FetchConfig` in `get_idl`,
   `list_unified`, and `check_app`; `sdk/rust/src/idl.rs` tries `FetchConfig.mirrors` after cache,
   own directories, and the Storage node with 2 s connect / 5 s total timeouts, `MAX_IDL` limit,
-  sha256 + size check, cache on hit, `IdlSource::Mirror`, and skips Storage backoff when the node is
-  unreachable), trusts both `registry_browser` and `registry_browser_backend` in `TRUSTED_APPS`,
+  sha256 + size check, cache on hit, `IdlSource::Mirror`, skips Storage backoff when the node is
+  unreachable, and skips the extra `node.info()` probe on single-attempt fetches), trusts both `registry_browser` and `registry_browser_backend` in `TRUSTED_APPS`,
   uses hash-checked git fallback (`idl::fetch_entry_idl`) in `list_unified`, `check_app`, and
   `get_idl` when no local Storage HTTP node runs, keeps community app listings (tagged `"app"`, or
   carrying a descriptor with `catalog`/release `files`) as their own unified cards in `list_unified`
   (rather than hiding them inside a Deployer program's `alternatives`), and returns the bound
-  hash-checked descriptor from `check_app`. `registry_browser` 0.4.1 loads the initial list and
-  search pages with `check_lns: false` so rows show immediately, runs background LNS checks in
-  8-entry cursor batches over loaded entries (merging by address while keeping selection and scroll,
-  pausing for any user action, showing `"Checking names: N of M…"` while running, and retrying a
-  detail call once if it timed out behind an in-flight list call), and filters as you type (250 ms
-  debounce; Enter and Search still work) using `rankQuery(u, query)` (word-prefix scoring over
-  normalised module/title/LNS, program id 4+ prefix, developer, description/note/repo owner+name/tags
-  excluding `app`, `in-trust`, trust holder text, and catalog URL, ordered by score then newest); it
+  hash-checked descriptor from `check_app`. `registry_browser` 0.4.2 loads the initial list and
+  search pages with `check_lns: false` so rows show immediately (keeping scroll position when
+  appending page 2+), runs background LNS checks in
+  8-entry cursor batches over loaded entries (merging by address while keeping selection, scroll,
+  and full `check_app` verdicts, pausing for any user action, showing `"Checking names: N of M…"`
+  while running, and retrying a detail call once if it timed out behind an in-flight list call),
+  then runs background `check_app` one at a time (at most 6 per list load, paused while `userBusy`,
+  showing `"Checking apps: N of M…"`) for entries whose LNS name has an `app.<module>` record
+  (status `unchecked`) so the Verified filter populates on launch, and filters as you type (250 ms
+  debounce; Enter and Search still work) using `rankQuery(u, query)` (strips leading `lns://` or
+  `lns:`, splits punctuation, whole-word/prefix scoring over normalised module/title/LNS with exact
+  word edge 50 vs 45, program id 4+ prefix only when `hasProgram`, developer, description/note/repo
+  owner+name/tags excluding `app`, `in-trust`, trust holder text, and catalog URL, ordered by score
+  then newest); it
   ships a C++ backend (`registry_browser_backend`,
   `"backend": "module"`) that carries every `program_registry` call from the screen over
   `logos::LpClient("program_registry", moduleName())` (`callRegistry` / `registryReplied` with an
