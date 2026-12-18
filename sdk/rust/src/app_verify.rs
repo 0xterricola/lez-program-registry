@@ -655,6 +655,19 @@ impl AppVerdict {
     pub const fn is_verified(self) -> bool {
         matches!(self, Self::Verified | Self::VerifiedDigest)
     }
+
+    #[must_use]
+    pub fn from_status(s: &str) -> Option<Self> {
+        match s {
+            "verified" => Some(Self::Verified),
+            "verified_digest" => Some(Self::VerifiedDigest),
+            "held_in_trust" => Some(Self::ListedHeldInTrust),
+            "listed" => Some(Self::Listed),
+            "mismatch" => Some(Self::Mismatch),
+            "unchecked" => Some(Self::Unchecked),
+            _ => None,
+        }
+    }
 }
 
 /// Which of the three legs decided the failure.
@@ -672,6 +685,16 @@ impl CheckLeg {
             Self::Leg1Lns => "leg1_lns",
             Self::Leg2Metadata => "leg2_metadata",
             Self::Leg3Release => "leg3_release",
+        }
+    }
+
+    #[must_use]
+    pub fn from_label(s: &str) -> Option<Self> {
+        match s {
+            "leg1_lns" => Some(Self::Leg1Lns),
+            "leg2_metadata" => Some(Self::Leg2Metadata),
+            "leg3_release" => Some(Self::Leg3Release),
+            _ => None,
         }
     }
 }
@@ -783,6 +806,43 @@ impl FailedCheck {
             Self::AuthorNotHolder => "author_not_holder",
         }
     }
+
+    #[must_use]
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s {
+            "no_lns_name" => Some(Self::NoLnsName),
+            "invalid_lns_name" => Some(Self::InvalidLnsName),
+            "lns_not_registered" => Some(Self::LnsNotRegistered),
+            "lns_ambiguous" => Some(Self::LnsAmbiguous),
+            "lns_held_in_trust" => Some(Self::LnsHeldInTrust),
+            "lns_not_published" => Some(Self::LnsNotPublished),
+            "lns_record_malformed" => Some(Self::LnsRecordMalformed),
+            "lns_forwarded" => Some(Self::LnsForwarded),
+            "metadata_unavailable" => Some(Self::MetadataUnavailable),
+            "metadata_missing" => Some(Self::MetadataMissing),
+            "metadata_malformed" => Some(Self::MetadataMalformed),
+            "metadata_module_mismatch" => Some(Self::MetadataModuleMismatch),
+            "metadata_author_missing" => Some(Self::MetadataAuthorMissing),
+            "metadata_author_mismatch" => Some(Self::MetadataAuthorMismatch),
+            "no_release" => Some(Self::NoRelease),
+            "release_unavailable" => Some(Self::ReleaseUnavailable),
+            "release_missing_target_file" => Some(Self::ReleaseMissingTargetFile),
+            "release_origin_mismatch" => Some(Self::ReleaseOriginMismatch),
+            "root_mismatch" => Some(Self::RootMismatch),
+            "manifest_module_mismatch" => Some(Self::ManifestModuleMismatch),
+            "manifest_author_mismatch" => Some(Self::ManifestAuthorMismatch),
+            "release_root_mismatch" => Some(Self::ReleaseRootMismatch),
+            "release_missing_sha256" => Some(Self::ReleaseMissingSha256),
+            "file_hash_mismatch" => Some(Self::FileHashMismatch),
+            "manifest_hash_mismatch" => Some(Self::ManifestHashMismatch),
+            "version_mismatch" => Some(Self::VersionMismatch),
+            "sibling_mismatch" => Some(Self::SiblingMismatch),
+            "sibling_unvouched" => Some(Self::SiblingUnvouched),
+            "descriptor_mismatch" => Some(Self::DescriptorMismatch),
+            "author_not_holder" => Some(Self::AuthorNotHolder),
+            _ => None,
+        }
+    }
 }
 
 /// Outcome of an individual verification leg.
@@ -821,6 +881,122 @@ impl VerificationResult {
     #[must_use]
     pub fn is_verified_for(&self, address: &AccountId, entry: &lezreg_types::Entry) -> bool {
         self.verdict.is_verified() && self.binding.as_ref().is_some_and(|b| b.matches(address, entry))
+    }
+
+    /// Serializes this verdict for an on-disk cache (always re-validated on load via
+    /// [`Self::from_cache_json`]; corrupt or partial records are dropped).
+    #[must_use]
+    pub fn to_cache_json(&self) -> Value {
+        let leg_json = |l: &LegOutcome| match l {
+            LegOutcome::Passed => json!({"status": "passed"}),
+            LegOutcome::NotChecked => json!({"status": "not_checked"}),
+            LegOutcome::Failed(c, r) => json!({"status": "failed", "check": c.code(), "reason": r}),
+            LegOutcome::Unchecked(r) => json!({"status": "unchecked", "reason": r}),
+        };
+        json!({
+            "verdict": self.verdict.status(),
+            "failed_check": self.failed_check.map(FailedCheck::code),
+            "failed_leg": self.failed_leg.map(CheckLeg::label),
+            "leg1": leg_json(&self.leg1),
+            "leg2": leg_json(&self.leg2),
+            "leg3": leg_json(&self.leg3),
+            "reason": self.reason,
+            "publisher": self.publisher,
+            "forwarded_from": self.forwarded_from,
+            "version": self.version,
+            "unchecked_siblings": self.unchecked_siblings,
+            "binding": self.binding.as_ref().map(|b| json!({
+                "entry": b.entry.to_base58(),
+                "module": b.module,
+                "descriptor_sha256": hex::encode(b.descriptor_sha256),
+            })),
+        })
+    }
+
+    /// Parses a cached verdict strictly; returns `None` if any field is missing or invalid.
+    #[must_use]
+    pub fn from_cache_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let verdict = AppVerdict::from_status(o.get("verdict")?.as_str()?)?;
+        let failed_check = match o.get("failed_check") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(FailedCheck::from_code(s)?),
+            _ => return None,
+        };
+        let failed_leg = match o.get("failed_leg") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(CheckLeg::from_label(s)?),
+            _ => return None,
+        };
+        let parse_leg = |k: &str| -> Option<LegOutcome> {
+            let lo = o.get(k)?.as_object()?;
+            match lo.get("status")?.as_str()? {
+                "passed" => Some(LegOutcome::Passed),
+                "not_checked" => Some(LegOutcome::NotChecked),
+                "failed" => Some(LegOutcome::Failed(
+                    FailedCheck::from_code(lo.get("check")?.as_str()?)?,
+                    lo.get("reason")?.as_str()?.to_owned(),
+                )),
+                "unchecked" => Some(LegOutcome::Unchecked(
+                    lo.get("reason")?.as_str()?.to_owned(),
+                )),
+                _ => None,
+            }
+        };
+        let leg1 = parse_leg("leg1")?;
+        let leg2 = parse_leg("leg2")?;
+        let leg3 = parse_leg("leg3")?;
+        let reason = o.get("reason")?.as_str()?.to_owned();
+        let opt_str = |k: &str| -> Option<Option<String>> {
+            match o.get(k) {
+                None | Some(Value::Null) => Some(None),
+                Some(Value::String(s)) => Some(Some(s.clone())),
+                _ => None,
+            }
+        };
+        let publisher = opt_str("publisher")?;
+        let forwarded_from = opt_str("forwarded_from")?;
+        let version = opt_str("version")?;
+        let unchecked_siblings = match o.get("unchecked_siblings") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .map(|x| x.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        let binding = match o.get("binding") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(bo)) => {
+                let entry = AccountId::from_base58(bo.get("entry")?.as_str()?)?;
+                let module = bo.get("module")?.as_str()?.to_owned();
+                if !is_entry_module_name(&module) {
+                    return None;
+                }
+                let sha_bytes = hex::decode(bo.get("descriptor_sha256")?.as_str()?).ok()?;
+                let descriptor_sha256: [u8; 32] = sha_bytes.try_into().ok()?;
+                Some(VerifyBinding {
+                    entry,
+                    module,
+                    descriptor_sha256,
+                })
+            }
+            _ => return None,
+        };
+        Some(Self {
+            verdict,
+            failed_check,
+            failed_leg,
+            leg1,
+            leg2,
+            leg3,
+            reason,
+            publisher,
+            forwarded_from,
+            version,
+            unchecked_siblings,
+            binding,
+        })
     }
 }
 
@@ -2731,5 +2907,33 @@ mod tests {
             let r_bad = verify_app_entry(&make_inp("chunktech", "chunktech-0.2.0.lgx", bad));
             assert_eq!((r_bad.verdict, r_bad.failed_check), (AppVerdict::Mismatch, Some(FailedCheck::MetadataMalformed)), "{bad}");
         }
+    }
+
+    #[test]
+    fn r043_2_verdict_cache_json_round_trips_and_drops_corrupt_entries() {
+        let addr = AccountId([0x42; 32]);
+        let e = entry_for("bosphorus_ui", [0x51; 32]);
+        let mut inp = good_input();
+        inp.binding = Some(VerifyBinding::of_entry(addr, &e));
+        inp.descriptor = Some(good_descriptor());
+        inp.author_holds_name = Some(true);
+        let v = verify_app_entry(&inp);
+        let j = v.to_cache_json();
+        let parsed = VerificationResult::from_cache_json(&j).expect("valid cached verdict round-trips");
+        assert_eq!(parsed, v);
+        assert!(parsed.is_verified_for(&addr, &e));
+
+        // Corrupt verdict status, bad sha256 hex, or invalid module name are dropped (None).
+        let mut bad_status = j.clone();
+        bad_status["verdict"] = json!("super_verified");
+        assert!(VerificationResult::from_cache_json(&bad_status).is_none());
+
+        let mut bad_hash = j.clone();
+        bad_hash["binding"]["descriptor_sha256"] = json!("not-hex");
+        assert!(VerificationResult::from_cache_json(&bad_hash).is_none());
+
+        let mut bad_mod = j.clone();
+        bad_mod["binding"]["module"] = json!("../evil");
+        assert!(VerificationResult::from_cache_json(&bad_mod).is_none());
     }
 }

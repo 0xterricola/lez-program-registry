@@ -104,10 +104,10 @@ const uProg = { address: P, seq: 1, kind: "deployer", entry: { name: "token", ve
 const legacy = { address: P, seq: 4, kind: "deployer", link: { program: P, name: "token", seq: 4 }, entry: { name: "token", version: "2", program: P, author: P, tags: [] } };
 check("filters: the five pills, one list", FILTERS.map((f) => f.label), ["All", "Verified", "Has program", "Installable", "Mine"]);
 check("accountText strips Public/ and refuses junk", [accountText("Public/" + P), accountText(" " + Q + " "), accountText("0OIl"), accountText(null)], [P, Q, "", ""]);
-check("listOptions all defaults to check_lns: false", listOptions("all", "", ""), { ok: true, options: { filter: "all", limit: 25, check_lns: false } });
-check("listOptions background LNS batch", listOptions("all", "Cur", "", { check_lns: true, limit: LNS_BATCH_SIZE }), { ok: true, options: { filter: "all", limit: 8, check_lns: true, after: "Cur" } });
+check("listOptions all defaults to check_lns: false, fetch_descriptors: false", listOptions("all", "", ""), { ok: true, options: { filter: "all", limit: 25, check_lns: false, fetch_descriptors: false } });
+check("listOptions background LNS batch", listOptions("all", "Cur", "", { check_lns: true, fetch_descriptors: true, limit: LNS_BATCH_SIZE }), { ok: true, options: { filter: "all", limit: 8, check_lns: true, fetch_descriptors: true, after: "Cur" } });
 check("listOptions mine needs an account", listOptions("mine", "", "").ok, false);
-check("listOptions mine with account and cursor", listOptions("mine", "Cur", P).options, { filter: "mine", limit: 25, check_lns: false, after: "Cur", mine_account: P });
+check("listOptions mine with account and cursor", listOptions("mine", "Cur", P).options, { filter: "mine", limit: 25, check_lns: false, fetch_descriptors: false, after: "Cur", mine_account: P });
 check("listOptions unknown filter falls back to all", listOptions("programs", "", "").options.filter, "all");
 const ua = unified(uApp), up = unified(uProg), ul = unified(legacy);
 check("unified app", [ua.isPureApp, ua.hasProgram, ua.title, ua.module, ua.version, ua.lnsName, ua.kind, ua.alternatives.length, ua.legacy], [true, false, "Bosphorus", "bosphorus_ui", "0.2.0", "bosphorus", "community", 1, false]);
@@ -1261,6 +1261,36 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
     legRows(boundVerified, cardOther).length,
     legRows(boundVerified, cardOther)[3] && legRows(boundVerified, cardOther)[3].state,
   ], [3, 4, "unchecked"]);
+
+  // 0 & 2: initial list never waits for network descriptor fetches or background LNS/app checks.
+  check("0.4.3 #0/#2: initial listOptions sets fetch_descriptors: false and check_lns: false",
+    listOptions("all", "", "").options,
+    { filter: "all", limit: 25, check_lns: false, fetch_descriptors: false });
+  check("0.4.3 #0/#2: background batch listOptions enables both check_lns and fetch_descriptors",
+    listOptions("all", "Cur", "", { check_lns: true, fetch_descriptors: true, limit: LNS_BATCH_SIZE }).options,
+    { filter: "all", limit: 8, check_lns: true, fetch_descriptors: true, after: "Cur" });
+  {
+    const loadListBody = (mainQmlSrc.match(/function loadList\(more\)[\s\S]*?\n    \}/) || [""])[0];
+    const lnsBatchBody = (mainQmlSrc.match(/function runNextLnsBatch\(\)[\s\S]*?\n    \}/) || [""])[0];
+    check("0.4.3 #0: loadList does not start background checks until fast chain pages finish", [
+      /lnsQueueTimer\.stop\(\)/.test(loadListBody),
+      /appCheckTimer\.stop\(\)/.test(loadListBody),
+      /next === "" \|\| pagesRead >= maxPages/.test(loadListBody),
+      /fetch_descriptors:\s*true/.test(lnsBatchBody),
+    ], [true, true, true, true]);
+  }
+  // mergeByAddress also brings in descriptor release version when background batch arrives.
+  {
+    const fastRow = unified({ address: "A1", seq: 10, is_pure_app: true, module: "vesting_ui", title: "vesting_ui", version: "0.11.1", descriptor: null });
+    const bgRow = unified({ address: "A1", seq: 10, is_pure_app: true, module: "vesting_ui", title: "Vest", version: "0.11.2", is_installable: true, descriptor: { module: "vesting_ui", title: "Vest", catalog: "https://example.org/repo.json" } });
+    const m = mergeByAddress([fastRow], [bgRow]);
+    check("0.4.3 #2: mergeByAddress updates title, descriptor, and version from background batch", [
+      m.changed,
+      m.items[0].title,
+      m.items[0].version,
+      !!m.items[0].descriptor,
+    ], [true, "Vest", "0.11.2", true]);
+  }
 }
 
 console.log(failures ? `${failures} FAILED` : "all ok");

@@ -287,13 +287,19 @@ export const LNS_BATCH_SIZE = 8;
 export const BG_APP_CHECK_LIMIT = 6;
 
 /** The options for `list_unified`: `{ok, options}` or `{ok: false, error}`.
- *  Initial and search pages use `check_lns: false` so the list renders at once; background LNS
- *  batches pass `{ check_lns: true, limit: LNS_BATCH_SIZE }`. */
+ *  Initial and search pages use `check_lns: false, fetch_descriptors: false` so chain rows
+ *  (plus any cached descriptors/verdicts) render at once; background batches pass
+ *  `{ check_lns: true, fetch_descriptors: true, limit: LNS_BATCH_SIZE }`. */
 export function listOptions(filter, after, account, opts) {
   const key = FILTERS.some((f) => f.key === filter) ? filter : "all";
   const extra = opts && typeof opts === "object" ? opts : {};
   const lim = Number(extra.limit);
-  const options = { filter: key, limit: lim > 0 ? lim : 25, check_lns: !!extra.check_lns };
+  const options = {
+    filter: key,
+    limit: lim > 0 ? lim : 25,
+    check_lns: !!extra.check_lns,
+    fetch_descriptors: !!extra.fetch_descriptors,
+  };
   if (after) options.after = String(after);
   if (key === "mine") {
     const a = accountText(account);
@@ -359,6 +365,7 @@ export function mergeByAddress(existing, incoming) {
       lnsName: inc.lnsName || old.lnsName,
       descriptor: mergedDesc,
       title: mergedTitle,
+      version: inc.version || old.version,
       repo: inc.repo || old.repo,
       isInstallable: !!(old.isInstallable || inc.isInstallable),
       isInTrust: keepOldVerdict ? old.isInTrust : !!inc.isInTrust,

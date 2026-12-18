@@ -599,9 +599,27 @@ fn max_depth(bytes: &[u8]) -> usize {
     max
 }
 
+/// Reads an entry's IDL from the on-disk blob cache only (zero network I/O).
+/// Verifies size (`<= MAX_IDL` and `== r.size`) and SHA-256 against `r`; a cached file
+/// that fails the check is dropped from disk and `None` is returned.
+#[must_use]
+pub fn fetch_cached_idl(r: &ContentRef, cache_dir: &Path) -> Option<IdlStatus> {
+    if usize::try_from(r.size).map_or(true, |s| s > MAX_IDL) {
+        return None;
+    }
+    let bytes = from_cache(cache_dir, r)?;
+    Some(parse_idl(&bytes))
+}
+
 fn from_cache(dir: &Path, r: &ContentRef) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(dir.join(hex::encode(r.sha256))).ok()?;
-    (sha256(&bytes) == r.sha256 && bytes.len() == r.size as usize).then_some(bytes)
+    let path = dir.join(hex::encode(r.sha256));
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() <= MAX_IDL && bytes.len() == r.size as usize && sha256(&bytes) == r.sha256 {
+        Some(bytes)
+    } else {
+        let _ = std::fs::remove_file(&path);
+        None
+    }
 }
 
 fn from_dir(dir: &Path, r: &ContentRef) -> Option<Vec<u8>> {
@@ -799,11 +817,13 @@ mod tests {
     fn a_tampered_cache_file_is_ignored() {
         let cache = tmpdir("tamper");
         let r = reference(IDL);
-        std::fs::write(cache.join(hex::encode(r.sha256)), b"{\"evil\":1}").unwrap();
+        let path = cache.join(hex::encode(r.sha256));
+        std::fs::write(&path, b"{\"evil\":1}").unwrap();
         assert!(matches!(
             fetch_idl(&r, &offline(Some(cache), vec![])),
             IdlStatus::Unavailable(_)
         ));
+        assert!(!path.exists(), "a cache entry that fails hash/size check is dropped");
     }
 
     #[test]
@@ -1234,5 +1254,48 @@ mod tests {
             1,
             "single attempt (empty backoff) must not make an extra node.info() probe"
         );
+    }
+
+    #[test]
+    fn r043_2_warm_disk_cache_serves_idl_with_zero_network_fetches() {
+        let cache = tmpdir("warm-disk");
+        let desc = br#"{"format":"lezreg-app/1","module":"vesting_ui","title":"Vest","description":"vesting"}"#;
+        let r = reference(desc);
+        let base = "https://mirror.example/blob/";
+        let url = format!("{base}{}", hex::encode(r.sha256));
+
+        // Cold read: populates the on-disk cache via the mirror (1 network call).
+        let cold_http = RawFake(vec![(url.clone(), desc.to_vec())], Default::default());
+        let cfg = FetchConfig {
+            storage_api: None,
+            mirrors: vec![base.to_owned()],
+            cache_dir: Some(cache.clone()),
+            byo_dirs: vec![],
+            pin_peers: vec![],
+            backoff: Vec::new(),
+            timeouts: Default::default(),
+            git_fallback: false,
+        };
+        let (bytes, src) = ladder_with(&r, &cfg, &cold_http).expect("cold fetch hits mirror");
+        assert_eq!(bytes, desc);
+        assert_eq!(src, IdlSource::Mirror(base.to_owned()));
+        assert_eq!(cold_http.1.get(), 1);
+
+        // Warm read after restart: fetch_cached_idl and ladder_with both serve from disk with 0 network calls.
+        let cached = fetch_cached_idl(&r, &cache).expect("warm cache hit");
+        assert!(cached.idl().is_some());
+
+        let warm_http = RawFake(vec![(url, desc.to_vec())], Default::default());
+        let (bytes2, src2) = ladder_with(&r, &cfg, &warm_http).expect("warm fetch hits cache");
+        assert_eq!(bytes2, desc);
+        assert_eq!(src2, IdlSource::Cache);
+        assert_eq!(warm_http.1.get(), 0, "warm disk cache must make zero network fetches");
+
+        // Corrupting the cached file causes it to be rejected and dropped from disk.
+        let path = cache.join(hex::encode(r.sha256));
+        std::fs::write(&path, b"corrupted").unwrap();
+        assert!(fetch_cached_idl(&r, &cache).is_none());
+        assert!(!path.exists(), "corrupt cached blob must be dropped");
+        let _ = std::fs::remove_dir_all(&cache);
     }
 }

@@ -308,13 +308,16 @@ Item {
         Qt.callLater(restoreScroll)
     }
     function loadList(more) {
+        lnsQueueTimer.stop()
+        appCheckTimer.stop()
         if (!more) { listGen++; pagesRead = 0; resetLnsQueue() }
         var gen = listGen
         var cursor = more ? next : ""
         loading = true
         problem = ""
         if (!unifiedOk) { loadLegacy(more); return }
-        // Always the whole list: the pills and search narrow it in the app, without a module call.
+        // Always the whole list: fast chain + disk-cache read first (no network descriptor/LNS waits),
+        // then background batches fetch missing descriptors, LNS records, and app checks.
         var o = Logic.listOptions("all", cursor, myAccount)
         if (!o.ok) { loading = false; problem = o.error; if (!more) { items = []; next = ""; total = 0 } return }
         ask("list_unified", [JSON.stringify(o.options)], function(v) {
@@ -330,11 +333,14 @@ Item {
             pagesRead++
             loading = false
             lnsTotal = items.length
-            if (items.length > 0 && lnsRawDone < loadedRawCount) {
-                lnsActive = true
-                if (!userBusy && !lnsInFlight && !appCheckInFlight) lnsQueueTimer.restart()
+            if (next === "" || pagesRead >= maxPages) {
+                if (items.length > 0 && lnsRawDone < loadedRawCount) {
+                    lnsActive = true
+                    if (!userBusy && !lnsInFlight && !appCheckInFlight) lnsQueueTimer.restart()
+                }
+            } else {
+                readRest()
             }
-            readRest()
         }, function(e, code) {
             if (gen !== root.listGen) return
             // An older program_registry has no list_unified: show the plain list, as before. A
@@ -366,7 +372,7 @@ Item {
         var gen = listGen
         var remaining = loadedRawCount - lnsRawDone
         var batchLimit = Math.min(Logic.LNS_BATCH_SIZE, Math.max(1, remaining))
-        var o = Logic.listOptions("all", lnsCursor, myAccount, { check_lns: true, limit: batchLimit })
+        var o = Logic.listOptions("all", lnsCursor, myAccount, { check_lns: true, fetch_descriptors: true, limit: batchLimit })
         if (!o.ok) { lnsActive = false; return }
         var sentCursor = lnsCursor
         lnsInFlight = true

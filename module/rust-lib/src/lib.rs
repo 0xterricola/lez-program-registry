@@ -303,6 +303,9 @@ impl Default for ProgramRegistry {
             me.moved_from_rc3 = drop_rc3_settings(&mut saved);
             let _ = me.apply(&saved);
         }
+        if let Some(path) = app_checks_cache_path() {
+            me.app_checks = load_app_checks_from(&path, now_ms());
+        }
         me
     }
 }
@@ -880,6 +883,123 @@ fn config_path() -> Option<PathBuf> {
 fn config_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("lez-registry").join("module.json"))
+}
+
+/// On-disk sha256-addressed verified blob cache directory (isolated in tests).
+#[cfg(test)]
+fn blob_cache_dir() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("lezreg-module-test-{}", std::process::id())).join("blobs"))
+}
+
+#[cfg(not(test))]
+fn blob_cache_dir() -> Option<PathBuf> {
+    idl::default_blob_dir()
+}
+
+/// On-disk persistent cache for entry-bound `check_app` verdicts (expires after 5 min of real time).
+#[cfg(test)]
+fn app_checks_cache_path() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("lezreg-module-test-{}", std::process::id())).join("app_checks.json"))
+}
+
+#[cfg(not(test))]
+fn app_checks_cache_path() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    Some(base.join("lez-registry").join("app_checks.json"))
+}
+
+/// Loads persisted entry-bound `check_app` verdicts from `path`, dropping any entry that is
+/// expired, corrupt, unbound, mismatched against its key/module, or beyond clock-skew tolerance.
+fn load_app_checks_from(path: &std::path::Path, now: u64) -> std::collections::HashMap<String, AppCheck> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    let Ok(root) = serde_json::from_str::<Value>(&text) else {
+        return out;
+    };
+    if root.get("v").and_then(Value::as_u64) != Some(1) {
+        return out;
+    }
+    let Some(entries) = root.get("entries").and_then(Value::as_array) else {
+        return out;
+    };
+    for item in entries.iter().take(256) {
+        let Some(key) = item.get("key").and_then(Value::as_str) else { continue };
+        let Some(caller) = item.get("caller").and_then(Value::as_str) else { continue };
+        let Some(at) = item.get("at").and_then(Value::as_u64) else { continue };
+        let Some(raw_ttl) = item.get("ttl").and_then(Value::as_u64) else { continue };
+        let ttl = raw_ttl.min(APP_CHECK_FETCH_TTL_MS);
+        if at > now.saturating_add(60_000) || now.saturating_sub(at) >= ttl {
+            continue;
+        }
+        let Some(verdict) = item.get("verdict").and_then(lezreg_sdk::VerificationResult::from_cache_json) else {
+            continue;
+        };
+        let Some(binding) = verdict.binding.as_ref() else { continue };
+        if key != entry_check_key(caller, &binding.entry, &binding.descriptor_sha256) {
+            continue;
+        }
+        let descriptor = match item.get("descriptor") {
+            None | Some(Value::Null) => None,
+            Some(dv) => match lezreg_sdk::AppDescriptor::from_json_value(dv) {
+                Ok(d) if d.module == binding.module => Some(d),
+                _ => continue,
+            },
+        };
+        let Some(answer) = item.get("answer").filter(|v| v.is_object()).cloned() else { continue };
+        out.insert(key.to_owned(), AppCheck { answer, verdict, descriptor, at, ttl });
+    }
+    out
+}
+
+/// Persists fresh, entry-bound `check_app` verdicts atomically to `path`.
+fn save_app_checks_to(path: &std::path::Path, map: &std::collections::HashMap<String, AppCheck>, now: u64) {
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let mut rows: Vec<(&String, &AppCheck, &str)> = map
+        .iter()
+        .filter_map(|(k, c)| {
+            if !c.fresh(now) {
+                return None;
+            }
+            let b = c.verdict.binding.as_ref()?;
+            let caller = k.split('\n').next()?;
+            if *k != entry_check_key(caller, &b.entry, &b.descriptor_sha256) {
+                return None;
+            }
+            Some((k, c, caller))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.1.at.cmp(&a.1.at));
+    rows.truncate(256);
+    let entries: Vec<Value> = rows
+        .into_iter()
+        .map(|(k, c, caller)| {
+            json!({
+                "key": k,
+                "caller": caller,
+                "at": c.at,
+                "ttl": c.ttl.min(APP_CHECK_FETCH_TTL_MS),
+                "answer": c.answer,
+                "verdict": c.verdict.to_cache_json(),
+                "descriptor": c.descriptor.as_ref().map(lezreg_sdk::AppDescriptor::to_json_value),
+            })
+        })
+        .collect();
+    let body = json!({"v": 1, "entries": entries}).to_string();
+    static CHECK_SAVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = dir.join(format!(".app_checks.{}.{}.tmp", std::process::id(), CHECK_SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    if std::fs::write(&tmp, body).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 /// The CLI's marks file (`lezreg verify --mark`), the same path rules as `lezreg`.
@@ -1500,6 +1620,15 @@ impl ProgramRegistryModule for ProgramRegistry {
             // module answers one call at a time, so a loop on get_idl would starve every label).
             let key = hex::encode(e.idl.sha256);
             let now = now_ms();
+            let cache_dir = blob_cache_dir();
+            if let Some(cached) = cache_dir.as_deref().and_then(|d| idl::fetch_cached_idl(&e.idl, d)) {
+                let mut v = js::idl_status(&cached);
+                v["idl"] = match &cached {
+                    IdlStatus::Ok(i) | IdlStatus::UnknownFormat(i) => i.clone(),
+                    IdlStatus::Pending | IdlStatus::Unavailable(_) | IdlStatus::HashMismatch { .. } | IdlStatus::ParseError(_) => Value::Null,
+                };
+                return Ok(v);
+            }
             if let Some((v, at)) = IDL_MISSES.lock().ok().and_then(|m| m.get(&key).cloned()) {
                 if now.saturating_sub(at) < IDL_RETRY_MS {
                     return Ok(v);
@@ -1526,6 +1655,7 @@ impl ProgramRegistryModule for ProgramRegistry {
             let cfg = FetchConfig {
                 storage_api: Some(self.storage_api.clone()),
                 mirrors: self.blob_mirrors.clone(),
+                cache_dir,
                 backoff: Vec::new(),
                 timeouts: lezreg_sdk::storage::Timeouts { manifest: s(4), stream: s(6), dial: s(2) },
                 ..FetchConfig::default()
@@ -1807,10 +1937,12 @@ impl ProgramRegistryModule for ProgramRegistry {
             }
             let reader = self.reader()?;
             let storage_api = self.storage_api.clone();
+            let cache_dir = blob_cache_dir();
             let s = std::time::Duration::from_secs;
             let cfg = FetchConfig {
                 storage_api: Some(storage_api),
                 mirrors: self.blob_mirrors.clone(),
+                cache_dir: cache_dir.clone(),
                 backoff: Vec::new(),
                 timeouts: lezreg_sdk::storage::Timeouts { manifest: s(2), stream: s(3), dial: s(1) },
                 ..FetchConfig::default()
@@ -1842,6 +1974,13 @@ impl ProgramRegistryModule for ProgramRegistry {
                     {
                         return Some(d);
                     }
+                    // On-disk sha256-verified blob cache: zero network I/O, even when
+                    // fetch_descriptors is false (warm restarts render titles and catalogs at once).
+                    if let Some(cached) = cache_dir.as_deref().and_then(|d| idl::fetch_cached_idl(&entry.idl, d)) {
+                        return cached
+                            .idl()
+                            .and_then(|v| lezreg_sdk::AppDescriptor::extract_from_idl(v).ok().flatten());
+                    }
                     if !fetch_descriptors || fetches_left == 0 || started.elapsed() >= LIST_BUDGET {
                         return None;
                     }
@@ -1850,8 +1989,17 @@ impl ProgramRegistryModule for ProgramRegistry {
                         return None;
                     }
                     fetches_left -= 1;
-                    let fetched = idl::fetch_entry_idl(entry, &cfg).status;
-                    if matches!(fetched, IdlStatus::Unavailable(_)) {
+                    // Pure apps never ship a Rust lezreg.toml, so skip git_fallback on misses.
+                    let mut entry_cfg = cfg.clone();
+                    if lezreg_sdk::is_app_id(&entry.program, &entry.name) {
+                        entry_cfg.git_fallback = false;
+                    }
+                    let fetched = idl::fetch_entry_idl(entry, &entry_cfg).status;
+                    if fetched.idl().is_some() {
+                        if let Ok(mut m) = IDL_MISSES.lock() {
+                            m.remove(&key);
+                        }
+                    } else if matches!(fetched, IdlStatus::Unavailable(_)) {
                         if let Ok(mut m) = IDL_MISSES.lock() {
                             m.retain(|_, (_, at)| now.saturating_sub(*at) < IDL_RETRY_MS);
                             m.insert(key, (js::idl_status(&fetched), now));
@@ -2050,31 +2198,44 @@ impl ProgramRegistryModule for ProgramRegistry {
             if !take_allowance(&APP_CHECKS, &me, if is_trusted { APP_CHECKS_PER_MINUTE_TRUSTED } else { APP_CHECKS_PER_MINUTE }, now)? {
                 return Err(writes::Failure::new("rate_limited", "this app started too many checks in the last minute (GitHub allows few reads an hour): try again shortly"));
             }
-            // The entry's descriptor: bound only if it is the entry's own (N1); a descriptor
-            // found missing a minute ago is not fetched again (IDL_MISSES).
+            // The entry's descriptor: bound only if it is the entry's own (N1). Verified bytes in
+            // the on-disk blob cache answer first with zero network I/O; explicit refresh bypasses
+            // the negative IDL_MISSES cache so Check now retries cleanly.
+            let refresh = input.get("refresh") == Some(&json!(true));
+            let cache_dir = blob_cache_dir();
             let mut fetched = None;
             if let Some((_, e)) = &entry {
                 let miss_key = hex::encode(e.idl.sha256);
-                let recent_miss = IDL_MISSES.lock().ok().and_then(|m| m.get(&miss_key).map(|(_, at)| now.saturating_sub(*at) < IDL_RETRY_MS)) == Some(true);
-                let fetched_idl = if recent_miss {
-                    IdlStatus::Unavailable(lezreg_sdk::Unavailable::NotFound("not found a minute ago; try again shortly".into()))
+                let fetched_idl = if let Some(cached) = cache_dir.as_deref().and_then(|d| idl::fetch_cached_idl(&e.idl, d)) {
+                    cached
                 } else {
-                    let s = std::time::Duration::from_secs;
-                    let cfg = FetchConfig {
-                        storage_api: Some(self.storage_api.clone()),
-                        mirrors: self.blob_mirrors.clone(),
-                        backoff: Vec::new(),
-                        timeouts: lezreg_sdk::storage::Timeouts { manifest: s(2), stream: s(3), dial: s(1) },
-                        ..FetchConfig::default()
-                    };
-                    let f = idl::fetch_entry_idl(e, &cfg).status;
-                    if matches!(f, IdlStatus::Unavailable(_)) {
-                        if let Ok(mut m) = IDL_MISSES.lock() {
-                            m.retain(|_, (_, at)| now.saturating_sub(*at) < IDL_RETRY_MS);
-                            m.insert(miss_key, (js::idl_status(&f), now));
+                    let recent_miss = !refresh
+                        && IDL_MISSES.lock().ok().and_then(|m| m.get(&miss_key).map(|(_, at)| now.saturating_sub(*at) < IDL_RETRY_MS)) == Some(true);
+                    if recent_miss {
+                        IdlStatus::Unavailable(lezreg_sdk::Unavailable::NotFound("not found a minute ago; try again shortly".into()))
+                    } else {
+                        let s = std::time::Duration::from_secs;
+                        let cfg = FetchConfig {
+                            storage_api: Some(self.storage_api.clone()),
+                            mirrors: self.blob_mirrors.clone(),
+                            cache_dir: cache_dir.clone(),
+                            backoff: Vec::new(),
+                            timeouts: lezreg_sdk::storage::Timeouts { manifest: s(2), stream: s(3), dial: s(1) },
+                            ..FetchConfig::default()
+                        };
+                        let f = idl::fetch_entry_idl(e, &cfg).status;
+                        if f.idl().is_some() {
+                            if let Ok(mut m) = IDL_MISSES.lock() {
+                                m.remove(&miss_key);
+                            }
+                        } else if matches!(f, IdlStatus::Unavailable(_)) {
+                            if let Ok(mut m) = IDL_MISSES.lock() {
+                                m.retain(|_, (_, at)| now.saturating_sub(*at) < IDL_RETRY_MS);
+                                m.insert(miss_key, (js::idl_status(&f), now));
+                            }
                         }
+                        f
                     }
-                    f
                 };
                 fetched = Some(fetched_idl);
             }
@@ -2118,6 +2279,9 @@ impl ProgramRegistryModule for ProgramRegistry {
                 }
                 let ttl = if complete && !refused { APP_CHECK_FETCH_TTL_MS } else { APP_CHECK_FAIL_TTL_MS };
                 self.app_checks.insert(key, AppCheck { answer: out.clone(), verdict, descriptor: checked_descriptor, at: now, ttl });
+                if let Some(path) = app_checks_cache_path() {
+                    save_app_checks_to(&path, &self.app_checks, now);
+                }
             }
             Ok(out)
         })())
@@ -3913,5 +4077,61 @@ mod lez_testnet_default {
         let keep_reply: Value = serde_json::from_str(&m.config_set(json!({"storage_api": "http://127.0.0.1:8090/api/storage/v1"}).to_string())).unwrap();
         assert_eq!(keep_reply["success"], true);
         assert_eq!(keep_reply["value"]["blob_mirrors"], json!(["https://a.example/blob/"]));
+    }
+
+    #[test]
+    fn persisted_app_checks_round_trip_expire_and_drop_corrupt() {
+        let dir = std::env::temp_dir().join(format!("lezreg-mod-checks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("app_checks.json");
+        let addr = AccountId([0x33; 32]);
+        let sha = [0x44; 32];
+        let caller = "module:registry_browser";
+        let key = entry_check_key(caller, &addr, &sha);
+        let verdict = lezreg_sdk::VerificationResult {
+            verdict: lezreg_sdk::AppVerdict::VerifiedDigest,
+            failed_check: None,
+            failed_leg: None,
+            leg1: lezreg_sdk::LegOutcome::Passed,
+            leg2: lezreg_sdk::LegOutcome::Passed,
+            leg3: lezreg_sdk::LegOutcome::Passed,
+            reason: "ok".into(),
+            publisher: Some("vest".into()),
+            forwarded_from: None,
+            version: Some("0.11.2".into()),
+            unchecked_siblings: Vec::new(),
+            binding: Some(lezreg_sdk::VerifyBinding {
+                entry: addr,
+                module: "vesting_ui".into(),
+                descriptor_sha256: sha,
+            }),
+        };
+        let now = 1_700_000_000_000u64;
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            key.clone(),
+            AppCheck {
+                answer: json!({"status": "verified_digest", "is_verified": true}),
+                verdict: verdict.clone(),
+                descriptor: None,
+                at: now,
+                ttl: APP_CHECK_FETCH_TTL_MS,
+            },
+        );
+        save_app_checks_to(&path, &map, now);
+
+        // Fresh 1 ms before 5-minute TTL expires.
+        let loaded = load_app_checks_from(&path, now + APP_CHECK_FETCH_TTL_MS - 1);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[&key].verdict, verdict);
+
+        // Expired at 5 minutes of real time.
+        let expired = load_app_checks_from(&path, now + APP_CHECK_FETCH_TTL_MS);
+        assert!(expired.is_empty());
+
+        // Tampered key or invalid JSON is dropped silently.
+        std::fs::write(&path, r#"{"v":1,"entries":[{"key":"wrong","caller":"c","at":1700000000000,"ttl":300000,"answer":{},"verdict":{}}]}"#).unwrap();
+        assert!(load_app_checks_from(&path, now).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
