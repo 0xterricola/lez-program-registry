@@ -1499,5 +1499,191 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
   }
 }
 
+// ── 0.4.4: Live testnet search fixture (from 0.4.3 run ref/shots/j4-*.png & ref/REVIEW.md) ──
+{
+  const mkLive = (o) => unified({
+    address: o.address || ("LIVE_" + o.seq + "_" + o.module),
+    seq: o.seq,
+    kind: o.kind || { third_party: { publisher: Q } },
+    is_pure_app: o.is_pure_app !== undefined ? o.is_pure_app : !o.has_program,
+    has_program: !!o.has_program,
+    program_status: o.has_program ? "fresh" : "pure-app",
+    program: o.program || APP_ID,
+    module: o.module,
+    title: o.title || o.module,
+    version: o.version || "0.1.0",
+    lns_name: o.lns_name || "",
+    is_in_trust: !!o.in_trust,
+    is_verified: !!o.verified,
+    entry: {
+      name: o.module,
+      version: o.version || "0.1.0",
+      program: o.program || APP_ID,
+      description: o.entryDesc || "",
+      tags: o.tags || (o.noDesc ? [] : ["app"]),
+      source: { repo: o.repo || "" },
+    },
+    descriptor: o.noDesc ? null : {
+      module: o.module,
+      title: o.title || o.module,
+      lns_name: o.lns_name || "",
+      developer: o.developer || "",
+      description: o.desc || "",
+      note: o.note || "",
+      repo: o.repo || "",
+      catalog: o.catalog || "",
+    },
+  });
+
+  // Real entries from the 0.4.3 live testnet run (ref/shots/j4-*.png, ref/JOURNEYS.md, ref/REVIEW.md).
+  const liveEntries = [
+    mkLive({ seq: 41, module: "logos_pioneers", title: "Logos Pioneers", version: "0.5.6", has_program: true, program: "4TDED2KZZ3tCWF2786uX7hgtUNTfuHpvN3fuav6p1mG2", lns_name: "nameswallet", developer: "jefdiesel", repo: "https://github.com/jefdiesel/lp0001-nft-gate", desc: "Logos Pioneers NFT gate on LEZ" }),
+    mkLive({ seq: 40, module: "tablic", title: "Tablić", version: "0.6.3", in_trust: true, lns_name: "tablic", desc: "Classic card game on Logos" }),
+    mkLive({ seq: 39, module: "ridge_fire", title: "Ridge Fire", version: "0.4.2", in_trust: true, lns_name: "ridgefire", desc: "Arcade game on Basecamp" }),
+    mkLive({ seq: 38, module: "osm_app", title: "OSM on Logos", version: "1.7.1", in_trust: true, lns_name: "osmmirror", desc: "OpenStreetMap mirror; listed in the registry" }),
+    mkLive({ seq: 37, module: "logos_tower", title: "Logos Tower", version: "2.0.5", in_trust: true, lns_name: "logostower", desc: "Tower defense game on Logos" }),
+    mkLive({ seq: 36, module: "logos_ski", title: "Logos Ski", version: "1.16.0", in_trust: true, lns_name: "logosski", desc: "Skiing game on Logos" }),
+    mkLive({ seq: 35, module: "bleu_forum", title: "Logos Forum (bleu)", version: "0.1.0", in_trust: true, lns_name: "bleuforum", desc: "Decentralized forum on Logos" }),
+    mkLive({ seq: 34, module: "logos_mcp", title: "logos-mcp", version: "0.13.0", in_trust: true, lns_name: "logosmcp", note: "Pays through any LEZ wallet" }),
+    mkLive({ seq: 33, module: "logos_agents", title: "logos-agents", version: "0.3.2", in_trust: true, lns_name: "logosagents", desc: "Agent toolkit on Logos" }),
+    mkLive({ seq: 32, module: "hushrate_ui", title: "Hushrate Miner", version: "0.9.3", in_trust: true, lns_name: "hushrate", desc: "Mine Monero; payouts go straight to your wallet" }),
+    mkLive({ seq: 31, module: "parallel_shelf", title: "Parallel Shelf", version: "0.3.6", in_trust: true, lns_name: "parallelshelf", developer: "uNexpectedR", repo: "https://github.com/uNexpectedR/Parallel-Shelf", desc: "Bookmarks and reading shelf" }),
+    mkLive({ seq: 30, module: "chunktech", title: "ChunkTech", version: "0.5.1", has_program: true, program: "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb", lns_name: "nameswallet", developer: "jefdiesel", repo: "https://github.com/jefdiesel/logos-names", desc: "Chunked file storage on LEZ", note: "Pays through any LEZ wallet" }),
+    mkLive({ seq: 29, module: "names_ui", title: "Names Wallet", version: "0.24.3", has_program: true, verified: true, program: "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U", lns_name: "nameswallet", developer: "jefdiesel", repo: "https://github.com/jefdiesel/logos-names", tags: ["app", "wallet", "lns"], desc: "LNS name registry and LEZ wallet" }),
+    mkLive({ seq: 28, module: "vesting_ui", title: "Vest", version: "0.11.2", has_program: true, verified: true, program: "Ag79cViDXWm9GaSeWF5CnRMjpMTVSwrdVpWzSCSYz4WE", lns_name: "vest", developer: "jefdiesel", repo: "https://github.com/jefdiesel/vest", desc: "Token vesting app on LEZ; works with Names Wallet and the registry" }),
+    mkLive({ seq: 27, module: "vest", title: "vest", version: "0.11.1", kind: "deployer", has_program: true, program: "Ag79cViDXWm9GaSeWF5CnRMjpMTVSwrdVpWzSCSYz4WE", repo: "https://github.com/jefdiesel/vest", tags: ["vesting"], noDesc: true }),
+    mkLive({ seq: 26, module: "atomic_swap_maker", title: "LEZ Atomic Swaps: Maker", version: "0.4.3", in_trust: true, lns_name: "atomicswapmaker", desc: "Atomic swap maker; pays with any LEZ wallet" }),
+    mkLive({ seq: 25, module: "vesting_ui", title: "LEZ Vesting (yayguru)", version: "0.3.0", in_trust: true, lns_name: "yayvesting", desc: "Vesting interface by yayguru" }),
+    mkLive({ seq: 24, module: "atomic_swap_taker", title: "LEZ Atomic Swaps: Taker", version: "0.4.3", in_trust: true, lns_name: "atomicswaptaker", desc: "Atomic swap taker; pays with any LEZ wallet" }),
+    mkLive({ seq: 23, module: "presence_pilot", title: "Basecamp Presence", version: "0.1.4", in_trust: true, lns_name: "presencepilot", developer: "IP3-Studio", repo: "https://github.com/IP3-Studio/basecamp-presence" }),
+    mkLive({ seq: 22, module: "onesecret_ui", title: "OneSecret", version: "0.3.5", in_trust: true, lns_name: "onesecret", developer: "IP3-Studio", repo: "https://github.com/IP3-Studio/onesecret" }),
+    mkLive({ seq: 21, module: "e_wallet_ui", title: "Wallez", version: "0.4.4", in_trust: true, lns_name: "wallez", desc: "LEZ wallet app" }),
+    mkLive({ seq: 19, module: "logos_fns", title: "Logos FNS", version: "0.6.5", in_trust: true, lns_name: "logosfns", desc: "File naming system for Logos names" }),
+    mkLive({ seq: 18, module: "basecamp_chess", title: "Basecamp Chess", version: "0.3.1", in_trust: true, lns_name: "basecampchess", developer: "IP3-Studio", repo: "https://github.com/IP3-Studio/basecamp-chess" }),
+    mkLive({ seq: 16, module: "ata", title: "ata", version: "0.1.0", has_program: true, program: "CvZx111111111111111111111111111111111111GMeQ", entryDesc: "Associated Token Account program (used with Names Wallet)", noDesc: true }),
+    mkLive({ seq: 15, module: "nft", title: "nft", version: "0.1.0", has_program: true, program: "DCRR111111111111111111111111111111111111mw6w", entryDesc: "NFT program on LEZ (compatible with Names Wallet)", noDesc: true }),
+    mkLive({ seq: 14, module: "stablecoin", title: "stablecoin", version: "0.1.0", has_program: true, program: "6nAH1111111111111111111111111111111111113d8X", entryDesc: "Stablecoin program on LEZ (compatible with Names Wallet)", noDesc: true }),
+    mkLive({ seq: 13, module: "token_mint_authority", title: "token_mint_authority", version: "0.1.0", has_program: true, program: "5xNv111111111111111111111111111111111111etDx", entryDesc: "Token mint authority program (compatible with Names Wallet)", noDesc: true }),
+    mkLive({ seq: 12, module: "twap_oracle", title: "twap_oracle", version: "0.1.0", has_program: true, program: "8fLu111111111111111111111111111111111111Mqd9", entryDesc: "TWAP price oracle program (compatible with Names Wallet)", noDesc: true }),
+    mkLive({ seq: 11, module: "amm", title: "amm", version: "0.1.0", has_program: true, program: "Amm11111111111111111111111111111111111111111", entryDesc: "Automated market maker program (compatible with Names Wallet)", noDesc: true }),
+    mkLive({ seq: 10, module: "token", title: "token", version: "0.1.0", has_program: true, program: "Tok11111111111111111111111111111111111111111", entryDesc: "Fungible token program on LEZ (compatible with Names Wallet)", noDesc: true }),
+    mkLive({ seq: 9, module: "offline_zcash", title: "Offline Zcash", version: "unreleased", in_trust: true, lns_name: "offlinezcash", desc: "Offline Zcash wallet" }),
+    mkLive({ seq: 4, module: "vest-token", title: "vest-token", version: "0.4.1", kind: "deployer", has_program: true, program: "DtFU1111111111111111111111111111111111118BzD", repo: "https://github.com/jefdiesel/vest", noDesc: true }),
+    mkLive({ seq: 3, module: "lns-nft", title: "lns-nft", version: "0.3.0", kind: "deployer", has_program: true, program: "7vU4111111111111111111111111111111111111x3po", repo: "https://github.com/jefdiesel/logos-names", noDesc: true }),
+    mkLive({ seq: 2, module: "lns-registry", title: "lns-registry", version: "8.2.0", kind: "deployer", has_program: true, program: "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U", repo: "https://github.com/jefdiesel/logos-names", entryDesc: "LNS name registry program", noDesc: true }),
+    mkLive({ seq: 1, module: "vest", title: "vest", version: "0.11.1", kind: "deployer", has_program: true, program: "H4BEP7pMFjS2tiZmPfRgjfYUeMkC8A3U5VmFRs8UeDN", repo: "https://github.com/jefdiesel/vest", tags: ["vesting"], noDesc: true }),
+    mkLive({ seq: 0, module: "lez_program_registry", title: "lez_program_registry", version: "0.1.0", kind: "deployer", has_program: true, program: "6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP", repo: "https://github.com/jefdiesel/lez-program-registry", entryDesc: "LEZ Program Registry", noDesc: true }),
+  ];
+
+  // Program Registry app listing (the entry a user means when typing "registry").
+  const liveRegistryApp = mkLive({
+    seq: 1,
+    module: "registry_browser",
+    title: "Program Registry",
+    version: "0.4.4",
+    has_program: true,
+    program: "6yM4pBfzJfKFXGzrnUF4GPurGfCnVDYRJfdnCqDLGiCP",
+    lns_name: "programregistry",
+    developer: "jefdiesel",
+    repo: "https://github.com/jefdiesel/lez-program-registry",
+    tags: ["app"],
+    desc: "Browse the LEZ Program Registry",
+  });
+
+  // 1. Typo: chunktek finds ChunkTech #1 (8+ letters, edit distance 2), scored below exact/prefix matches.
+  const chunktekHits = shownItems(liveEntries, "chunktek", true);
+  check("0.4.4 live search: 'chunktek' finds ChunkTech first",
+    chunktekHits.map((u) => u.module),
+    ["chunktech"]);
+  const lnsTypoOnly = mkLive({ seq: 51, module: "app_xyz", title: "App XYZ", lns_name: "chunktech", desc: "Other" });
+  const exactDescChunktek = mkLive({ seq: 52, module: "note_app", title: "Note App", desc: "Mentions chunktek directly" });
+  check("0.4.4 live search: typo score is strictly below every exact and prefix match", [
+    rankQuery(liveEntries.find((u) => u.module === "chunktech"), "chunktek") > 0,
+    rankQuery(liveEntries.find((u) => u.module === "chunktech"), "chunktek") < 10,
+    rankQuery(lnsTypoOnly, "chunktek") > 0,
+    rankQuery(lnsTypoOnly, "chunktek") < 10,
+    shownItems([liveEntries.find((u) => u.module === "chunktech"), exactDescChunktek], "chunktek", true).map((u) => u.module),
+    shownItems(liveEntries, "chunk tek", true).map((u) => u.module),
+    shownItems(liveEntries, "paralel shelf", true).map((u) => u.module),
+    rankQuery(liveEntries.find((u) => u.module === "hushrate_ui"), "monero"),
+    rankQuery(liveEntries.find((u) => u.module === "parallel_shelf"), "shlef"),  // 5-letter dist-2 rejected under maxDist 1
+    rankQuery(liveEntries.find((u) => u.module === "parallel_shelf"), "shlf"),   // <5 letters: no typo match
+    rankQuery(liveEntries.find((u) => u.module === "names_ui"), "walet") > 0,    // 5 letters, dist 1 to "wallet"
+    rankQuery(liveEntries.find((u) => u.module === "names_ui"), "walet") < 10,
+  ], [true, true, true, true, ["note_app", "chunktech"], ["chunktech"], ["parallel_shelf"], 10, 0, 0, true, true]);
+
+  // 2. registry: Program Registry app ranks above bare programs and above hyphenated lns-registry;
+  //    even without registry_browser, lez_program_registry ranks above hyphenated lns-registry (#2).
+  const regWithApp = shownItems(liveEntries.concat([liveRegistryApp]), "registry", true);
+  check("0.4.4 live search: 'registry' puts Program Registry app first, above bare programs and hyphenated lns-registry",
+    regWithApp.map((u) => u.module),
+    ["registry_browser", "lez_program_registry", "lns-registry"]);
+  check("0.4.4 live search: 'registry' without registry_browser still ranks lez_program_registry above hyphenated lns-registry",
+    shownItems(liveEntries, "registry", true).map((u) => u.module),
+    ["lez_program_registry", "lns-registry"]);
+  const hyphenApp = mkLive({ seq: 99, module: "lns-registry", title: "lns-registry", version: "1.0.0", desc: "Hyphenated app id" });
+  check("0.4.4 live search: 'registry' app with title/module word beats newer app with hyphenated id only",
+    shownItems([hyphenApp, liveRegistryApp], "registry", true).map((u) => u.module),
+    ["registry_browser", "lns-registry"]);
+
+  // 3. Noise: wallet & names wallet drop description/note-only noise (incl. 7 DeFi programs) when real matches exist,
+  //    while keeping Names Wallet first and still finding description-only entries when no real match exists.
+  const defiIds = new Set(["ata", "nft", "stablecoin", "token_mint_authority", "twap_oracle", "amm", "token"]);
+  const walletHits = shownItems(liveEntries, "wallet", true).map((u) => u.module);
+  check("0.4.4 live search: 'wallet' puts Names Wallet first and drops description/note-only noise", [
+    walletHits,
+    walletHits.some((m) => defiIds.has(m)),
+  ], [["names_ui", "e_wallet_ui"], false]);
+
+  const namesWalletHits = shownItems(liveEntries, "names wallet", true).map((u) => u.module);
+  check("0.4.4 live search: 'names wallet' puts Names Wallet first and excludes DeFi programs and Vest", [
+    namesWalletHits[0],
+    namesWalletHits.some((m) => defiIds.has(m)),
+    namesWalletHits.includes("vesting_ui"),
+  ], ["names_ui", false, false]);
+
+  // Description/note-only queries still work when no structured match exists, and multi-word desc-only needs every word.
+  check("0.4.4 live search: description-only query finds matching entry when no real match exists", [
+    shownItems(liveEntries, "monero", true).map((u) => u.module),
+    shownItems(liveEntries, "mine monero", true).map((u) => u.module),
+    shownItems(liveEntries, "monero zcash", true).map((u) => u.module),
+  ], [["hushrate_ui"], ["hushrate_ui"], []]);
+
+  // Multi-word entry matching only through description/note text needs every query word in description/note text
+  // (not split across unrelated fields or missing a word).
+  const halfDesc = mkLive({ seq: 50, module: "foo_prog", title: "foo_prog", has_program: true, entryDesc: "Compatible with LEZ wallet", noDesc: true });
+  check("0.4.4 live search: multi-word description-only match requires every query word there", [
+    rankQuery(halfDesc, "names wallet"),
+    rankQuery(liveEntries.find((u) => u.module === "ata"), "names wallet") > 0,
+  ], [0, true]);
+
+  // Verify the other live J4 queries still return the expected #1 results.
+  check("0.4.4 live search: existing live J4 queries stay accurate", [
+    shownItems(liveEntries, "names", true)[0].module,
+    shownItems(liveEntries, "vest", true)[0].module,
+    shownItems(liveEntries, "vesting", true)[0].module,
+    shownItems(liveEntries, "chunktech", true)[0].module,
+    shownItems(liveEntries, "chunk tech", true)[0].module,
+    shownItems(liveEntries, "shelf", true)[0].module,
+    shownItems(liveEntries, "parallel shelf", true)[0].module,
+    shownItems(liveEntries, "jefdiesel", true).length,
+    shownItems(liveEntries, "IP3-Studio", true).length,
+    shownItems(liveEntries, "Ag79cViD", true)[0].module,
+    shownItems(liveEntries, "lns://vest", true)[0].module,
+  ], [
+    "names_ui",
+    "vesting_ui",
+    "vesting_ui",
+    "chunktech",
+    "chunktech",
+    "parallel_shelf",
+    "parallel_shelf",
+    10,
+    3,
+    "vesting_ui",
+    "vesting_ui",
+  ]);
+}
+
 console.log(failures ? `${failures} FAILED` : "all ok");
 process.exit(failures ? 1 : 0);

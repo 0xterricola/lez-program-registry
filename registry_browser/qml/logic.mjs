@@ -804,27 +804,99 @@ function camelSplitWords(s) {
   return searchWords(spaced);
 }
 
-/** Scores a unified row against `query` (0 for no match).
+/** Words from `s` split on spaces, underscores and punctuation other than `-`, keeping only
+ *  tokens that are not hyphenated ids (so `"Program Registry"` and `"registry_browser"` yield
+ *  `"registry"`, while `"lns-registry"` only matches as a hyphenated word). */
+function nonHyphenWords(s) {
+  const t = String(s === undefined || s === null ? "" : s)
+    .toLowerCase()
+    .replace(/[_\s./:()\[\]"',;]+/g, " ")
+    .trim();
+  if (!t) return [];
+  const raw = t.split(" ");
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] && raw[i].indexOf("-") < 0) out.push(raw[i]);
+  }
+  return out;
+}
+
+/** Bounded Levenshtein edit distance: returns distance if `<= maxDist`, else `maxDist + 1`. */
+function editDistance(a, b, maxDist) {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = new Array(n + 1);
+  let curr = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    let rowMin = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      let v = prev[j] + 1;
+      if (curr[j - 1] + 1 < v) v = curr[j - 1] + 1;
+      if (prev[j - 1] + cost < v) v = prev[j - 1] + cost;
+      curr[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+/** Typo fallback for a query word of 5+ letters: matches a word in `words` within edit distance 1
+ *  (2 for 8+ letters). Returns `d1Score` / `d2Score` (always below every exact and prefix match),
+ *  or 0 if none fits. */
+function fuzzyWordScore(words, qw, d1Score, d2Score) {
+  const m = qw.match(/[a-z]/g);
+  const letters = m ? m.length : 0;
+  if (letters < 5) return 0;
+  const maxDist = letters >= 8 ? 2 : 1;
+  let bestDist = maxDist + 1;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (!w) continue;
+    const d = editDistance(qw, w, maxDist);
+    if (d < bestDist) bestDist = d;
+    if (bestDist === 1) break;
+  }
+  if (bestDist > maxDist) return 0;
+  if (bestDist === 1) return d1Score;
+  if (bestDist === 2) return d2Score;
+  return 0;
+}
+
+/** Internal scorer returning `{ score, descOnly, hasExactStruct }`.
  *  Normalises to lower case with `_`, `-`, `.`, `/` and common punctuation as spaces (stripping a
- *  leading `lns://` or `lns:` from the query); every query word must match the start of some word
- *  in the searchable fields (with spaces-removed joined fallback for multi-word queries like
- *  "chunk tech" -> "chunktech" and camelCase/joined name matching). Never searches trust holder
- *  text or catalog URL, and excludes the boilerplate tags `app` and `in-trust`.
+ *  leading `lns://` or `lns:` from the query); every query word must match some searchable field
+ *  (with spaces-removed joined fallback for multi-word queries like "chunk tech" -> "chunktech"
+ *  and typo edit-distance fallback for 5+ letter words on title/module/LNS). Never searches trust
+ *  holder text or catalog URL, and excludes the boilerplate tags `app` and `in-trust`.
  *  Weights: exact title/module (or explicit lns:// exact) = 100; exact word of title/module = 50;
- *  prefix or camelCase/joined match of title/module = 45; LNS name exact = 44 / prefix = 42;
- *  program id prefix (4+ chars, only when `hasProgram`) = 40; developer = 30; tags = 20;
- *  description, note, repository owner/name = 10. */
-export function rankQuery(u, query) {
+ *  exact word only inside a hyphenated id (e.g. `lns-registry`) = 48; prefix or camelCase/joined
+ *  match of title/module = 45; LNS name exact = 44 / prefix = 42; program id prefix (4+ chars,
+ *  only when `hasProgram`) = 40; developer = 30; tags = 20; repository owner/name, description,
+ *  note = 10; typo edit-distance fallback (1 for 5+ letters, 2 for 8+ letters) = 5/4/3/2. */
+function scoreQuery(u, query) {
+  const zero = { score: 0, descOnly: false, hasExactStruct: false };
   const rawTrim = String(query === undefined || query === null ? "" : query).trim();
   const isLnsQuery = /^lns:(\/\/)?/i.test(rawTrim);
   const qNorm = queryNorm(query);
-  if (!qNorm || !u) return 0;
+  if (!qNorm || !u) return zero;
   const qWords = qNorm.split(" ");
   const e = u.entry || {};
   const d = u.descriptor || {};
 
   const nameRaw = [u.module, e.name, u.title, d.title];
   const nameNorms = [];
+  const namePlainWords = [];
   const nameWords = [];
   const nameCamelWords = [];
   const nameJoined = [];
@@ -837,11 +909,16 @@ export function rankQuery(u, query) {
       const joined = n.replace(/ /g, "");
       if (joined && nameJoined.indexOf(joined) < 0) nameJoined.push(joined);
     }
+    const pws = nonHyphenWords(nameRaw[i]);
+    for (let j = 0; j < pws.length; j++) {
+      if (namePlainWords.indexOf(pws[j]) < 0) namePlainWords.push(pws[j]);
+    }
     const cws = camelSplitWords(nameRaw[i]);
     for (let j = 0; j < cws.length; j++) {
       if (nameCamelWords.indexOf(cws[j]) < 0) nameCamelWords.push(cws[j]);
     }
   }
+  const nameFuzzyWords = nameWords.concat(nameCamelWords, nameJoined);
 
   const lnsRaw = [u.lnsName, d.lns_name];
   const lnsNorms = [];
@@ -866,39 +943,61 @@ export function rankQuery(u, query) {
     for (let j = 0; j < ws.length; j++) tagWords.push(ws[j]);
   }
 
-  const secondaryWords = [];
-  const pushSecondary = (s) => {
-    const ws = searchWords(s);
-    for (let i = 0; i < ws.length; i++) secondaryWords.push(ws[i]);
-  };
-  pushSecondary(e.description);
-  pushSecondary(d.description);
-  pushSecondary(d.note);
+  const repoWords = [];
   const repoRaw = u.repo || d.repo || (e.source && e.source.repo) || "";
   if (repoRaw) {
     const pr = parseRepoUrl(repoRaw);
     if (pr.ok) {
-      pushSecondary(pr.owner);
-      if (pr.repo && pr.repo !== pr.owner) pushSecondary(pr.repo);
+      const ows = searchWords(pr.owner);
+      for (let i = 0; i < ows.length; i++) repoWords.push(ows[i]);
+      if (pr.repo && pr.repo !== pr.owner) {
+        const rws = searchWords(pr.repo);
+        for (let i = 0; i < rws.length; i++) repoWords.push(rws[i]);
+      }
     }
   }
+
+  const descWords = [];
+  const pushDesc = (s) => {
+    const ws = searchWords(s);
+    for (let i = 0; i < ws.length; i++) descWords.push(ws[i]);
+  };
+  pushDesc(e.description);
+  pushDesc(d.description);
+  pushDesc(d.note);
 
   const progLower = u.hasProgram ? String(u.program || "").trim().toLowerCase() : "";
 
   let score = 0;
   let allMatched = true;
+  let exactStructCount = 0;
+  let fuzzyCount = 0;
+  let descMatchCount = 0;
   for (let i = 0; i < qWords.length; i++) {
     const qw = qWords[i];
-    let best = 0;
-    if (hasExactWord(nameWords, qw)) best = 50;
-    else if (isLnsQuery && hasExactWord(lnsWords, qw)) best = 50;
-    else if (hasWordPrefix(nameWords, qw) || hasWordPrefix(nameCamelWords, qw) || (qWords.length === 1 && hasWordPrefix(nameJoined, qw))) best = 45;
-    else if (hasExactWord(lnsWords, qw)) best = 44;
-    else if (hasWordPrefix(lnsWords, qw)) best = 42;
-    if (40 > best && qw.length >= 4 && progLower && progLower.indexOf(qw) === 0) best = 40;
-    if (30 > best && hasWordPrefix(devWords, qw)) best = 30;
-    if (20 > best && hasWordPrefix(tagWords, qw)) best = 20;
-    if (10 > best && hasWordPrefix(secondaryWords, qw)) best = 10;
+    let structBest = 0;
+    if (hasExactWord(namePlainWords, qw)) structBest = 50;
+    else if (isLnsQuery && hasExactWord(lnsWords, qw)) structBest = 50;
+    else if (hasExactWord(nameWords, qw)) structBest = 48;
+    else if (hasWordPrefix(nameWords, qw) || hasWordPrefix(nameCamelWords, qw) || (qWords.length === 1 && hasWordPrefix(nameJoined, qw))) structBest = 45;
+    else if (hasExactWord(lnsWords, qw)) structBest = 44;
+    else if (hasWordPrefix(lnsWords, qw)) structBest = 42;
+    if (40 > structBest && qw.length >= 4 && progLower && progLower.indexOf(qw) === 0) structBest = 40;
+    if (30 > structBest && hasWordPrefix(devWords, qw)) structBest = 30;
+    if (20 > structBest && hasWordPrefix(tagWords, qw)) structBest = 20;
+    if (10 > structBest && hasWordPrefix(repoWords, qw)) structBest = 10;
+
+    const descBest = hasWordPrefix(descWords, qw) ? 10 : 0;
+    let best = structBest > descBest ? structBest : descBest;
+    if (structBest > 0) exactStructCount++;
+    if (descBest > 0) descMatchCount++;
+
+    if (best === 0) {
+      const fn = fuzzyWordScore(nameFuzzyWords, qw, 5, 3);
+      const fl = fuzzyWordScore(lnsWords, qw, 4, 2);
+      best = fn > fl ? fn : fl;
+      if (best > 0) fuzzyCount++;
+    }
     if (best === 0) {
       allMatched = false;
       break;
@@ -909,12 +1008,28 @@ export function rankQuery(u, query) {
     // Treat a multi-word query with its spaces removed as one more word to match (e.g. "chunk tech" -> "chunktech").
     if (qWords.length > 1) {
       const qJoined = qWords.join("");
-      if (nameNorms.indexOf(qJoined) >= 0 || nameJoined.indexOf(qJoined) >= 0) return 95;
-      if (hasWordPrefix(nameWords, qJoined) || hasWordPrefix(nameJoined, qJoined)) return 45;
-      if (hasWordPrefix(lnsWords, qJoined)) return 42;
+      if (nameNorms.indexOf(qJoined) >= 0 || nameJoined.indexOf(qJoined) >= 0) return { score: 95, descOnly: false, hasExactStruct: true };
+      if (hasWordPrefix(nameWords, qJoined) || hasWordPrefix(nameJoined, qJoined)) return { score: 45, descOnly: false, hasExactStruct: true };
+      if (hasWordPrefix(lnsWords, qJoined)) return { score: 42, descOnly: false, hasExactStruct: true };
+      const qLetters = (qJoined.match(/[a-z]/g) || []).length;
+      const qMaxDist = qLetters >= 8 ? 2 : 1;
+      let maxQwLen = 0;
+      for (let i = 0; i < qWords.length; i++) {
+        if (qWords[i].length > maxQwLen) maxQwLen = qWords[i].length;
+      }
+      if (qJoined.length - maxQwLen > qMaxDist) {
+        const fn = fuzzyWordScore(nameFuzzyWords, qJoined, 5, 3);
+        const fl = fuzzyWordScore(lnsWords, qJoined, 4, 2);
+        const fb = fn > fl ? fn : fl;
+        if (fb > 0) return { score: fb, descOnly: false, hasExactStruct: false };
+      }
     }
-    return 0;
+    return zero;
   }
+  const descOnly = exactStructCount === 0 && fuzzyCount === 0;
+  // For a multi-word query, an entry matching only through description/note text needs every query word there.
+  if (descOnly && qWords.length > 1 && descMatchCount < qWords.length) return zero;
+
   if (nameNorms.indexOf(qNorm) >= 0) {
     score += qWords.length === 1 ? 50 : 100;
   } else if (lnsNorms.indexOf(qNorm) >= 0 && (isLnsQuery || hasExactWord(nameWords, qNorm))) {
@@ -922,7 +1037,12 @@ export function rankQuery(u, query) {
   } else if (qWords.length > 1 && nameJoined.indexOf(qWords.join("")) >= 0) {
     score += 50;
   }
-  return score;
+  return { score: score, descOnly: descOnly, hasExactStruct: exactStructCount > 0 };
+}
+
+/** Scores a unified row against `query` (0 for no match). */
+export function rankQuery(u, query) {
+  return scoreQuery(u, query).score;
 }
 
 /** Whether a row matches the search box (true for an empty query). */
@@ -990,18 +1110,23 @@ export function shownItems(items, query, unifiedOk) {
   if (!unifiedOk) return arr;
   if (!queryNorm(query)) return arr;
   const scored = [];
+  let hasReal = false;
   for (let i = 0; i < arr.length; i++) {
     const u = arr[i];
-    const s = rankQuery(u, query);
-    if (s > 0) scored.push({ u: u, s: s, app: isAppRow(u) ? 1 : 0, seq: Number(u && u.seq ? u.seq : 0), idx: i });
+    const r = scoreQuery(u, query);
+    if (r.score > 0) {
+      if (r.hasExactStruct) hasReal = true;
+      scored.push({ u: u, s: r.score, descOnly: r.descOnly, app: isAppRow(u) ? 1 : 0, seq: Number(u && u.seq ? u.seq : 0), idx: i });
+    }
   }
-  scored.sort((a, b) => {
+  const kept = hasReal ? scored.filter((x) => !x.descOnly) : scored;
+  kept.sort((a, b) => {
     if (b.s !== a.s) return b.s - a.s;
     if (b.app !== a.app) return b.app - a.app;
     if (b.seq !== a.seq) return b.seq - a.seq;
     return a.idx - b.idx;
   });
-  return scored.map((x) => x.u);
+  return kept.map((x) => x.u);
 }
 
 /** Detail rows from an app's lezreg-app/1 descriptor: `[{key, value}]`. */
