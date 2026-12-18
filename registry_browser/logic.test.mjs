@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 // Checks the browser's own logic (qml/logic.mjs, which qml/Main.qml imports) without a QML
 // engine. Run with: node registry_browser/logic.test.mjs
 import { programSectionNote, requestLines, clean, requestTitle, shortId, answer, kindOf, kindBadge, freshnessText, idlSummary, labelText, when, changeLines, jobText,
-  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, clampScrollY, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
+  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, clampScrollY, unified, verdictBadge, checkText, legRows, failedLine, rowPills, detailPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
@@ -958,7 +958,7 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
 
   // Exact weights verification.
   const chessWordOnly = mkApp({ module: "chess_ui", title: "chess_ui", descTitle: "", lns_name: "" });
-  check("0.4.1 search weights: exact=100, word=50, prog4+=40, dev=30, desc/note/repo/tag=10", [
+  check("0.4.1 search weights: exact=100, word=50, prog4+=40, dev=30, tag=20, desc/note/repo=10", [
     rankQuery(chessApp, "chess"),        // exact title/lns = 100
     rankQuery(chessWordOnly, "chess"),   // word of module = 50
     rankQuery(progEntry, "6ywh"),        // program id 4-char prefix = 40
@@ -967,12 +967,12 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
     rankQuery(namesWallet, "jefdiesel"), // developer = 30
     rankQuery(chessApp, "blitz"),        // note = 10
     rankQuery(chessApp, "alice"),        // repo owner = 10
-    rankQuery(chessApp, "game"),         // tag = 10
+    rankQuery(chessApp, "game"),         // tag = 20 (above desc/note)
     rankQuery(chessApp, "app"),          // excluded tag = 0
     rankQuery(chessApp, "in-trust"),     // excluded tag = 0
     rankQuery(chessApp, "github"),       // repo host excluded = 0
     rankQuery(chessApp, "https"),        // repo scheme excluded = 0
-  ], [100, 50, 40, 0, 0, 30, 10, 10, 10, 0, 0, 0, 0]);
+  ], [100, 50, 40, 0, 0, 30, 10, 10, 20, 0, 0, 0, 0]);
 
   // Tie-break: equal scores order newest (higher seq) first.
   const tieOld = mkApp({ module: "foo_a", seq: 3, desc: "alpha tool" });
@@ -1290,6 +1290,102 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
       m.items[0].version,
       !!m.items[0].descriptor,
     ], [true, "Vest", "0.11.2", true]);
+  }
+
+  // 1: Fresh/Stale contradiction on community listing whose program's deployer entry is stale.
+  {
+    const namesCommunity = unified({
+      address: "NW1", seq: 29, kind: { third_party: { publisher: Q } },
+      is_pure_app: false, has_program: true, program_status: "fresh",
+      module: "names_ui", title: "Names Wallet", lns_name: "nameswallet",
+      verdict: { status: "listed", is_verified: false },
+    });
+    const staleResolved = { deployer: { name: "lns-registry" }, freshness: { status: "stale" } };
+    const freshResolved = { deployer: { name: "lns-registry" }, freshness: { status: "fresh" } };
+    const noDepResolved = { deployer: null, freshness: { status: "fresh" } };
+    check("0.4.3 #1: detailPills labels Listing: Fresh + Deployer: Stale when community and deployer differ", [
+      detailPills(namesCommunity, staleResolved).map((p) => p.text),
+      detailPills(namesCommunity, freshResolved).map((p) => p.text),
+      detailPills(namesCommunity, noDepResolved).map((p) => p.text),
+    ], [
+      ["Listed", "Community", "Listing: Fresh", "Deployer: Stale"],
+      ["Listed", "Community", "Fresh"],
+      ["Listed", "Community", "Fresh"],
+    ]);
+  }
+  check("0.4.3 #1: freshnessText attributes deployer status on community entries", [
+    freshnessText({ status: "stale" }, "community").text,
+    freshnessText({ status: "fresh" }, "community").text,
+    freshnessText({ status: "stale" }, "deployer").text,
+  ], [
+    "Deployer entry is stale: the program now runs other code than its deployer registered",
+    "Deployer entry is fresh: the program runs the code its deployer registered",
+    "Stale: the program now runs other code than registered",
+  ]);
+
+  // 3: Search improvements (chunk tech, names, names wallet, registry, wallet tag weight).
+  {
+    const mk = (o) => unified(Object.assign({
+      address: o.address || ("ADDR_" + o.module),
+      seq: o.seq || 1,
+      kind: o.kind || { third_party: { publisher: Q } },
+      is_pure_app: o.is_pure_app !== undefined ? o.is_pure_app : true,
+      has_program: o.has_program !== undefined ? o.has_program : false,
+      module: o.module,
+      title: o.title || o.module,
+      lns_name: o.lns_name || "",
+      entry: {
+        name: o.module,
+        program: o.program || P,
+        description: o.desc || "",
+        tags: o.tags || ["app"],
+        source: { repo: o.repo || "" },
+      },
+      descriptor: o.noDesc ? null : {
+        module: o.module,
+        title: o.title || o.module,
+        lns_name: o.lns_name || "",
+        developer: o.developer || "",
+        description: o.desc || "",
+        note: o.note || "",
+        repo: o.repo || "",
+      },
+    }));
+
+    const chunkTech = mk({ module: "chunktech", title: "ChunkTech", lns_name: "names", seq: 30, desc: "Store files on LEZ; pays with Names Wallet", repo: "https://github.com/jefdiesel/logos-names" });
+    const namesWallet = mk({ module: "names_ui", title: "Names Wallet", lns_name: "names", seq: 29, tags: ["app", "wallet", "lns"], repo: "https://github.com/jefdiesel/logos-names" });
+    const namesWallet243 = mk({ module: "names_ui", title: "Names Wallet", lns_name: "nameswallet", seq: 29, tags: ["app", "wallet", "lns"], repo: "https://github.com/jefdiesel/logos-names" });
+    const namesNoDesc = mk({ module: "names_ui", title: "names_ui", lns_name: "nameswallet", seq: 29, tags: ["app", "wallet", "lns"], noDesc: true });
+    const descNames = mk({ module: "other_app", title: "Other App", seq: 40, desc: "Works with names and wallets" });
+    const hushrate = mk({ module: "hushrate_ui", title: "Hushrate Miner", seq: 32, desc: "Mine Monero; payouts go straight to your wallet" });
+    const mcpApp = mk({ module: "logos_mcp_app", title: "logos_mcp_app", seq: 34, note: "Signs with any LEZ wallet" });
+    const eWallet = mk({ module: "e_wallet_ui", title: "e_wallet_ui", seq: 20, tags: ["app", "wallet"] });
+    const lnsProg = mk({ module: "lns-registry", title: "lns-registry", kind: "deployer", is_pure_app: false, has_program: true, seq: 10, tags: [], desc: "LNS name registry program", noDesc: true });
+    const tokProg = mk({ module: "token", title: "token", kind: "deployer", is_pure_app: false, has_program: true, seq: 11, tags: [], desc: "Standard LEZ token used by wallets", noDesc: true });
+    const progRegApp = mk({ module: "registry_browser", title: "Program Registry", is_pure_app: true, has_program: false, seq: 5, tags: ["app"], desc: "Browse the LEZ Program Registry" });
+
+    check("0.4.3 #3: 'chunk tech' and 'chunktech' both find ChunkTech", [
+      rankQuery(chunkTech, "chunk tech") > 0,
+      rankQuery(chunkTech, "chunktech") > 0,
+      rankQuery(eWallet, "ewallet") > 0,
+    ], [true, true, true]);
+
+    check("0.4.3 #3: 'names' puts Names Wallet first over ChunkTech and description matches", [
+      shownItems([descNames, chunkTech, namesWallet], "names", true)[0].module,
+      shownItems([descNames, chunkTech, namesWallet243], "names", true)[0].module,
+    ], ["names_ui", "names_ui"]);
+
+    check("0.4.3 #3: 'names wallet' does not return programs matching only one word",
+      shownItems([namesWallet, lnsProg, tokProg], "names wallet", true).map((u) => u.module),
+      ["names_ui"]);
+
+    check("0.4.3 #3: 'registry' puts Program Registry app before lns-registry program",
+      shownItems([lnsProg, progRegApp], "registry", true).map((u) => u.module),
+      ["registry_browser", "lns-registry"]);
+
+    check("0.4.3 #3: 'wallet' puts Names Wallet (tag wallet) above description/note mentions",
+      shownItems([mcpApp, hushrate, chunkTech, namesNoDesc], "wallet", true)[0].module,
+      "names_ui");
   }
 }
 

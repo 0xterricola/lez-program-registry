@@ -55,11 +55,24 @@ export function programSectionNote(kind) {
   return kind === "deployer" ? "" : "The status and IDL below are the program's deployer entry's, not this entry's own.";
 }
 
-/** Freshness words for a `resolve_program` answer's `freshness`. */
-export function freshnessText(f) {
+/** Freshness words for a `resolve_program` answer's `freshness`. When `kind` is not `"deployer"`
+ *  (e.g. a community app listing), states explicitly that the status belongs to the program's
+ *  deployer entry so it never contradicts the listing's own pill. */
+export function freshnessText(f, kind) {
   const s = f && f.status;
-  if (s === "fresh") return { text: "Runs the registered code", tone: "good" };
-  if (s === "stale") return { text: "Stale: the program now runs other code than registered", tone: "warn" };
+  const community = !!kind && kind !== "deployer";
+  if (s === "fresh") {
+    return {
+      text: community ? "Deployer entry is fresh: the program runs the code its deployer registered" : "Runs the registered code",
+      tone: "good",
+    };
+  }
+  if (s === "stale") {
+    return {
+      text: community ? "Deployer entry is stale: the program now runs other code than its deployer registered" : "Stale: the program now runs other code than registered",
+      tone: "warn",
+    };
+  }
   if (s === "no-program") return { text: "No program is deployed at this id", tone: "warn" };
   return { text: "", tone: "dim" };
 }
@@ -635,6 +648,43 @@ export function rowPills(u) {
   return out;
 }
 
+function programStatusPill(status, prefix) {
+  const p = prefix ? prefix + ": " : "";
+  if (status === "fresh") return { text: p + "Fresh", tone: "good" };
+  if (status === "stale") return { text: p + "Stale", tone: "warn" };
+  if (status === "no-program") return { text: p + "No program", tone: "warn" };
+  return null;
+}
+
+/** Detail-header pills: like `rowPills(u)`, but when a community listing's own code status
+ *  differs from the program's deployer entry's status (`resolved`), labels both side by side
+ *  (`Listing: Fresh` + `Deployer: Stale`) so the header never contradicts the page body. */
+export function detailPills(u, resolved) {
+  const base = rowPills(u);
+  if (!u || !u.hasProgram || u.kind === "deployer") return base;
+  const depStatus = resolved && resolved.deployer && resolved.freshness ? String(resolved.freshness.status || "") : "";
+  if (!depStatus || depStatus === u.programStatus) return base;
+  const ownLabel = u.programStatus === "fresh" ? "Fresh" : u.programStatus === "stale" ? "Stale" : u.programStatus === "no-program" ? "No program" : "";
+  const out = [];
+  let replaced = false;
+  for (let i = 0; i < base.length; i++) {
+    if (!replaced && ownLabel && base[i].text === ownLabel) {
+      const lp = programStatusPill(u.programStatus, "Listing");
+      const dp = programStatusPill(depStatus, "Deployer");
+      if (lp) out.push(lp);
+      if (dp) out.push(dp);
+      replaced = true;
+    } else {
+      out.push(base[i]);
+    }
+  }
+  if (!replaced) {
+    const dp = programStatusPill(depStatus, "Deployer");
+    if (dp) out.push(dp);
+  }
+  return out;
+}
+
 /** For a listing the apps directory made in trust for its developer (and not verified): what it
  *  is, in plain words, and how the developer claims it (README, docs/APPS.md, the claim-app issue
  *  form). `{title, text, steps}`, or null for any other entry. Only steps the docs give. */
@@ -742,34 +792,75 @@ function hasWordPrefix(words, qw) {
   return false;
 }
 
+/** Split camelCase / PascalCase words before lowercasing (e.g. "ChunkTech" -> ["chunk", "tech"]). */
+function camelSplitWords(s) {
+  const spaced = String(s === undefined || s === null ? "" : s)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+  return searchWords(spaced);
+}
+
 /** Scores a unified row against `query` (0 for no match).
  *  Normalises to lower case with `_`, `-`, `.`, `/` and common punctuation as spaces (stripping a
  *  leading `lns://` or `lns:` from the query); every query word must match the start of some word
- *  in the searchable fields. Never searches trust holder text or catalog URL, and excludes the
- *  boilerplate tags `app` and `in-trust`.
- *  Weights: exact module/title/LNS name = 100; exact word of those = 50; prefix of a word of
- *  those = 45; program id prefix (4+ chars, only when `hasProgram`) = 40; developer = 30;
- *  description, note, repository owner/name and tags = 10. */
+ *  in the searchable fields (with spaces-removed joined fallback for multi-word queries like
+ *  "chunk tech" -> "chunktech" and camelCase/joined name matching). Never searches trust holder
+ *  text or catalog URL, and excludes the boilerplate tags `app` and `in-trust`.
+ *  Weights: exact title/module (or explicit lns:// exact) = 100; exact word of title/module = 50;
+ *  prefix or camelCase/joined match of title/module = 45; LNS name exact = 44 / prefix = 42;
+ *  program id prefix (4+ chars, only when `hasProgram`) = 40; developer = 30; tags = 20;
+ *  description, note, repository owner/name = 10. */
 export function rankQuery(u, query) {
+  const rawTrim = String(query === undefined || query === null ? "" : query).trim();
+  const isLnsQuery = /^lns:(\/\/)?/i.test(rawTrim);
   const qNorm = queryNorm(query);
   if (!qNorm || !u) return 0;
   const qWords = qNorm.split(" ");
   const e = u.entry || {};
   const d = u.descriptor || {};
 
-  const primaryRaw = [u.module, e.name, u.title, d.title, u.lnsName, d.lns_name];
-  const primaryNorms = [];
-  const primaryWords = [];
-  for (let i = 0; i < primaryRaw.length; i++) {
-    const n = searchNorm(primaryRaw[i]);
-    if (n && primaryNorms.indexOf(n) < 0) {
-      primaryNorms.push(n);
+  const nameRaw = [u.module, e.name, u.title, d.title];
+  const nameNorms = [];
+  const nameWords = [];
+  const nameCamelWords = [];
+  const nameJoined = [];
+  for (let i = 0; i < nameRaw.length; i++) {
+    const n = searchNorm(nameRaw[i]);
+    if (n && nameNorms.indexOf(n) < 0) {
+      nameNorms.push(n);
       const ws = n.split(" ");
-      for (let j = 0; j < ws.length; j++) primaryWords.push(ws[j]);
+      for (let j = 0; j < ws.length; j++) nameWords.push(ws[j]);
+      const joined = n.replace(/ /g, "");
+      if (joined && nameJoined.indexOf(joined) < 0) nameJoined.push(joined);
+    }
+    const cws = camelSplitWords(nameRaw[i]);
+    for (let j = 0; j < cws.length; j++) {
+      if (nameCamelWords.indexOf(cws[j]) < 0) nameCamelWords.push(cws[j]);
+    }
+  }
+
+  const lnsRaw = [u.lnsName, d.lns_name];
+  const lnsNorms = [];
+  const lnsWords = [];
+  for (let i = 0; i < lnsRaw.length; i++) {
+    const n = searchNorm(lnsRaw[i]);
+    if (n && lnsNorms.indexOf(n) < 0) {
+      lnsNorms.push(n);
+      const ws = n.split(" ");
+      for (let j = 0; j < ws.length; j++) lnsWords.push(ws[j]);
     }
   }
 
   const devWords = searchWords(d.developer);
+
+  const tagWords = [];
+  const tags = list(e.tags);
+  for (let i = 0; i < tags.length; i++) {
+    const t = String(tags[i] === undefined || tags[i] === null ? "" : tags[i]).trim().toLowerCase();
+    if (!t || t === "app" || t === "in-trust") continue;
+    const ws = searchWords(t);
+    for (let j = 0; j < ws.length; j++) tagWords.push(ws[j]);
+  }
 
   const secondaryWords = [];
   const pushSecondary = (s) => {
@@ -787,29 +878,45 @@ export function rankQuery(u, query) {
       if (pr.repo && pr.repo !== pr.owner) pushSecondary(pr.repo);
     }
   }
-  const tags = list(e.tags);
-  for (let i = 0; i < tags.length; i++) {
-    const t = String(tags[i] === undefined || tags[i] === null ? "" : tags[i]).trim().toLowerCase();
-    if (!t || t === "app" || t === "in-trust") continue;
-    pushSecondary(t);
-  }
 
   const progLower = u.hasProgram ? String(u.program || "").trim().toLowerCase() : "";
 
   let score = 0;
+  let allMatched = true;
   for (let i = 0; i < qWords.length; i++) {
     const qw = qWords[i];
     let best = 0;
-    if (hasExactWord(primaryWords, qw)) best = 50;
-    else if (hasWordPrefix(primaryWords, qw)) best = 45;
+    if (hasExactWord(nameWords, qw)) best = 50;
+    else if (isLnsQuery && hasExactWord(lnsWords, qw)) best = 50;
+    else if (hasWordPrefix(nameWords, qw) || hasWordPrefix(nameCamelWords, qw) || (qWords.length === 1 && hasWordPrefix(nameJoined, qw))) best = 45;
+    else if (hasExactWord(lnsWords, qw)) best = 44;
+    else if (hasWordPrefix(lnsWords, qw)) best = 42;
     if (40 > best && qw.length >= 4 && progLower && progLower.indexOf(qw) === 0) best = 40;
     if (30 > best && hasWordPrefix(devWords, qw)) best = 30;
+    if (20 > best && hasWordPrefix(tagWords, qw)) best = 20;
     if (10 > best && hasWordPrefix(secondaryWords, qw)) best = 10;
-    if (best === 0) return 0;
+    if (best === 0) {
+      allMatched = false;
+      break;
+    }
     score += best;
   }
-  if (primaryNorms.indexOf(qNorm) >= 0) {
+  if (!allMatched) {
+    // Treat a multi-word query with its spaces removed as one more word to match (e.g. "chunk tech" -> "chunktech").
+    if (qWords.length > 1) {
+      const qJoined = qWords.join("");
+      if (nameNorms.indexOf(qJoined) >= 0 || nameJoined.indexOf(qJoined) >= 0) return 95;
+      if (hasWordPrefix(nameWords, qJoined) || hasWordPrefix(nameJoined, qJoined)) return 45;
+      if (hasWordPrefix(lnsWords, qJoined)) return 42;
+    }
+    return 0;
+  }
+  if (nameNorms.indexOf(qNorm) >= 0) {
     score += qWords.length === 1 ? 50 : 100;
+  } else if (lnsNorms.indexOf(qNorm) >= 0 && (isLnsQuery || hasExactWord(nameWords, qNorm))) {
+    score += qWords.length === 1 ? 50 : 100;
+  } else if (qWords.length > 1 && nameJoined.indexOf(qWords.join("")) >= 0) {
+    score += 50;
   }
   return score;
 }
@@ -838,6 +945,12 @@ export function filterItems(items, filter, account) {
   return arr;
 }
 
+function isAppRow(u) {
+  if (!u) return false;
+  if (u.isPureApp || !!u.descriptor) return true;
+  return list(u.entry && u.entry.tags).indexOf("app") >= 0;
+}
+
 export function shownItems(items, query, unifiedOk) {
   const arr = list(items);
   if (!unifiedOk) return arr;
@@ -846,10 +959,11 @@ export function shownItems(items, query, unifiedOk) {
   for (let i = 0; i < arr.length; i++) {
     const u = arr[i];
     const s = rankQuery(u, query);
-    if (s > 0) scored.push({ u: u, s: s, seq: Number(u && u.seq ? u.seq : 0), idx: i });
+    if (s > 0) scored.push({ u: u, s: s, app: isAppRow(u) ? 1 : 0, seq: Number(u && u.seq ? u.seq : 0), idx: i });
   }
   scored.sort((a, b) => {
     if (b.s !== a.s) return b.s - a.s;
+    if (b.app !== a.app) return b.app - a.app;
     if (b.seq !== a.seq) return b.seq - a.seq;
     return a.idx - b.idx;
   });

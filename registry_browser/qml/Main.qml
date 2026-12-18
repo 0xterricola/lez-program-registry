@@ -1455,7 +1455,7 @@ Item {
                                 color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
                             Text { textFormat: Text.PlainText; visible: text !== ""; text: detail.u ? Logic.versionText(detail.u.version) : ""; color: root.dim; font.family: root.sans; font.pixelSize: root.px(18); height: 30; verticalAlignment: Text.AlignVCenter }
                             Repeater {
-                                model: detail.u ? Logic.rowPills(detail.u) : []
+                                model: detail.u ? Logic.detailPills(detail.u, root.resolved) : []
                                 Pill { required property var modelData; text: modelData.text; tone: modelData.tone; maxWidth: detailHead.width }
                             }
                             Text { textFormat: Text.PlainText;
@@ -1896,7 +1896,7 @@ Item {
 
                         // Is the entry still about the code that runs?
                         Text { textFormat: Text.PlainText;
-                            readonly property var f: Logic.freshnessText(root.resolved ? root.resolved.freshness : null)
+                            readonly property var f: Logic.freshnessText(root.resolved ? root.resolved.freshness : null, detail.kind)
                             visible: detail.hasProgram && f.text !== ""
                             Layout.fillWidth: true; wrapMode: Text.Wrap
                             text: f.text
