@@ -1157,6 +1157,43 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
       rankQuery(lnsNames, "val") > 0,
     ], [true, true, true, true, true, true]);
   }
+
+  // Finding 6 (#6): program-id prefix only for hasProgram; exact primary word (50) beats longer-word prefix (45).
+  {
+    const synthId = "Chat1111111111111111111111111111111111111111";
+    const pureApp = unified({
+      address: "P1", seq: 15, is_pure_app: true, has_program: false,
+      module: "notes_ui", title: "Notes", program: synthId,
+      entry: { name: "notes_ui", program: synthId, tags: ["app"] },
+    });
+    const realProg = unified({
+      address: "P2", seq: 14, kind: "deployer", is_pure_app: false, has_program: true,
+      module: "messenger_prog", title: "Messenger", program: synthId,
+      entry: { name: "messenger_prog", program: synthId, tags: [] },
+    });
+    check("0.4.2 #6: program-id prefix weight 40 applies only when hasProgram is true", [
+      rankQuery(pureApp, "chat"),
+      rankQuery(realProg, "chat"),
+    ], [0, 40]);
+
+    const nw = unified({
+      address: "W1", seq: 20, is_pure_app: true, has_program: false,
+      module: "names_ui", title: "Names Wallet", lns_name: "names",
+      entry: { name: "names_ui", tags: ["app"] },
+      descriptor: { module: "names_ui", title: "Names Wallet" },
+    });
+    const wc = unified({
+      address: "W2", seq: 25, is_pure_app: true, has_program: false,
+      module: "walletconnect_ui", title: "WalletConnect", lns_name: "wc",
+      entry: { name: "walletconnect_ui", tags: ["app"] },
+      descriptor: { module: "walletconnect_ui", title: "WalletConnect" },
+    });
+    check("0.4.2 #6: exact primary word (50) outranks longer-word prefix (45)", [
+      rankQuery(nw, "wallet"),
+      rankQuery(wc, "wallet"),
+      shownItems([wc, nw], "wallet", true).map((u) => u.module),
+    ], [50, 45, ["names_ui", "walletconnect_ui"]]);
+  }
 }
 
 console.log(failures ? `${failures} FAILED` : "all ok");

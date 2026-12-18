@@ -693,6 +693,13 @@ function searchWords(s) {
   return t ? t.split(" ") : [];
 }
 
+function hasExactWord(words, qw) {
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] === qw) return true;
+  }
+  return false;
+}
+
 function hasWordPrefix(words, qw) {
   for (let i = 0; i < words.length; i++) {
     if (words[i].indexOf(qw) === 0) return true;
@@ -701,11 +708,13 @@ function hasWordPrefix(words, qw) {
 }
 
 /** Scores a unified row against `query` (0 for no match).
- *  Normalises to lower case with `_`, `-`, `.`, `/` as spaces; every query word must match the
- *  start of some word in the searchable fields. Never searches trust holder text or catalog URL,
- *  and excludes the boilerplate tags `app` and `in-trust`.
- *  Weights: exact module/title/LNS name = 100; word of those = 50; program id prefix (4+ chars) = 40;
- *  developer = 30; description, note, repository owner/name and tags = 10. */
+ *  Normalises to lower case with `_`, `-`, `.`, `/` and common punctuation as spaces (stripping a
+ *  leading `lns://` or `lns:` from the query); every query word must match the start of some word
+ *  in the searchable fields. Never searches trust holder text or catalog URL, and excludes the
+ *  boilerplate tags `app` and `in-trust`.
+ *  Weights: exact module/title/LNS name = 100; exact word of those = 50; prefix of a word of
+ *  those = 45; program id prefix (4+ chars, only when `hasProgram`) = 40; developer = 30;
+ *  description, note, repository owner/name and tags = 10. */
 export function rankQuery(u, query) {
   const qNorm = queryNorm(query);
   if (!qNorm || !u) return 0;
@@ -750,13 +759,14 @@ export function rankQuery(u, query) {
     pushSecondary(t);
   }
 
-  const progLower = String(u.program || "").trim().toLowerCase();
+  const progLower = u.hasProgram ? String(u.program || "").trim().toLowerCase() : "";
 
   let score = 0;
   for (let i = 0; i < qWords.length; i++) {
     const qw = qWords[i];
     let best = 0;
-    if (hasWordPrefix(primaryWords, qw)) best = 50;
+    if (hasExactWord(primaryWords, qw)) best = 50;
+    else if (hasWordPrefix(primaryWords, qw)) best = 45;
     if (40 > best && qw.length >= 4 && progLower && progLower.indexOf(qw) === 0) best = 40;
     if (30 > best && hasWordPrefix(devWords, qw)) best = 30;
     if (10 > best && hasWordPrefix(secondaryWords, qw)) best = 10;
