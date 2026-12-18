@@ -298,6 +298,15 @@ Item {
         appCheckDone = 0
         appCheckTotal = 0
     }
+    function replaceItemsKeepingScroll(nextItems) {
+        var savedY = list.contentY
+        items = nextItems
+        var restoreScroll = function() {
+            list.contentY = Logic.clampScrollY(savedY, list.contentHeight, list.height)
+        }
+        restoreScroll()
+        Qt.callLater(restoreScroll)
+    }
     function loadList(more) {
         if (!more) { listGen++; pagesRead = 0; resetLnsQueue() }
         var gen = listGen
@@ -312,7 +321,8 @@ Item {
             if (gen !== root.listGen) return
             var got = (v.items || []).map(function(i) { return Logic.unified(i) })
             var rawPage = Number(v.raw_count || got.length)
-            items = more ? items.concat(got) : got
+            if (more) replaceItemsKeepingScroll(items.concat(got))
+            else items = got
             loadedRawCount = more ? loadedRawCount + rawPage : rawPage
             var cursorNext = v.next || ""
             next = cursorNext === cursor ? "" : cursorNext   // a cursor that doesn't move ends the read
@@ -367,17 +377,10 @@ Item {
             var rawBatch = Number(v.raw_count || got.length)
             var merged = Logic.mergeByAddress(items, got)
             if (merged.changed) {
-                var savedY = list.contentY
-                items = merged.items
+                replaceItemsKeepingScroll(merged.items)
                 if (selected && merged.byAddress[selected.address]) {
                     selected = merged.byAddress[selected.address]
                 }
-                var restoreScroll = function() {
-                    var maxY = Math.max(0, list.contentHeight - list.height)
-                    list.contentY = Math.min(savedY, maxY)
-                }
-                restoreScroll()
-                Qt.callLater(restoreScroll)
             }
             var batchRows = []
             for (var bi = 0; bi < got.length; bi++) {
@@ -432,17 +435,10 @@ Item {
                 appCheckDone++
                 var applied = Logic.applyVerdictByAddress(items, addr, v)
                 if (applied.changed) {
-                    var savedY = list.contentY
-                    items = applied.items
+                    replaceItemsKeepingScroll(applied.items)
                     if (selected && selected.address === addr && applied.updated) {
                         selected = applied.updated
                     }
-                    var restoreScroll = function() {
-                        var maxY = Math.max(0, list.contentHeight - list.height)
-                        list.contentY = Math.min(savedY, maxY)
-                    }
-                    restoreScroll()
-                    Qt.callLater(restoreScroll)
                 }
                 if (!userBusy) {
                     if (lnsActive && !lnsInFlight) lnsQueueTimer.restart()
@@ -475,7 +471,8 @@ Item {
         }
         ask("list_entries", [more ? next : "", 25], function(v) {
             var got = v.items.map(function(i) { return Logic.unified(i) })
-            items = more ? items.concat(got) : got
+            if (more) replaceItemsKeepingScroll(items.concat(got))
+            else items = got
             next = v.next || ""
             total = v.total
             loading = false
@@ -545,15 +542,10 @@ Item {
                 if (items[k] && items[k].address === addr) { idx = k; break }
             }
             if (idx >= 0) {
-                var savedY = list.contentY
                 var nextItems = items.slice()
                 nextItems[idx] = Logic.withVerdict(items[idx], v)
-                items = nextItems
+                replaceItemsKeepingScroll(nextItems)
                 selected = nextItems[idx]
-                Qt.callLater(function() {
-                    var maxY = Math.max(0, list.contentHeight - list.height)
-                    list.contentY = Math.min(savedY, maxY)
-                })
             }
         }, function(e, code) {
             if (gen === root.openGen && root.selected && root.selected.address === addr) {

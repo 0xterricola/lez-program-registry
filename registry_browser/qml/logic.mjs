@@ -424,6 +424,14 @@ export function shouldRetryDetail(code, retried, behindList) {
   return code === "timeout" && !retried && !!behindList;
 }
 
+/** Clamps a saved vertical scroll position into `[0, max(0, contentHeight - viewportHeight)]`. */
+export function clampScrollY(savedY, contentHeight, viewportHeight) {
+  const y = Number(savedY);
+  if (!(y > 0)) return 0;
+  const maxY = Math.max(0, Number(contentHeight || 0) - Number(viewportHeight || 0));
+  return Math.min(y, maxY);
+}
+
 /** A listed item in one shape, whichever call it came from. */
 export function unified(item) {
   const it = item || {};

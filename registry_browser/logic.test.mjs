@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 // Checks the browser's own logic (qml/logic.mjs, which qml/Main.qml imports) without a QML
 // engine. Run with: node registry_browser/logic.test.mjs
 import { programSectionNote, requestLines, clean, requestTitle, shortId, answer, kindOf, kindBadge, freshnessText, idlSummary, labelText, when, changeLines, jobText,
-  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
+  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, clampScrollY, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
@@ -1193,6 +1193,23 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
       rankQuery(wc, "wallet"),
       shownItems([wc, nw], "wallet", true).map((u) => u.module),
     ], [50, 45, ["names_ui", "walletconnect_ui"]]);
+  }
+
+  // Finding 7 (#7): appending page 2+ preserves list.contentY via replaceItemsKeepingScroll.
+  {
+    const loadListBody = (mainQmlSrc.match(/function loadList\(more\)[\s\S]*?\n    \}/) || [""])[0];
+    const loadLegacyBody = (mainQmlSrc.match(/function loadLegacy\(more\)[\s\S]*?\n    \}/) || [""])[0];
+    check("0.4.2 #7: loadList and loadLegacy keep scroll position when appending page 2+", [
+      /if \(more\) replaceItemsKeepingScroll\(items\.concat\(got\)\)/.test(loadListBody),
+      /if \(more\) replaceItemsKeepingScroll\(items\.concat\(got\)\)/.test(loadLegacyBody),
+    ], [true, true]);
+    check("0.4.2 #7: clampScrollY keeps scroll offset within [0, contentHeight - viewportHeight]", [
+      clampScrollY(240, 1200, 500),
+      clampScrollY(900, 1200, 500),
+      clampScrollY(120, 400, 500),
+      clampScrollY(-20, 1200, 500),
+      clampScrollY(NaN, 1200, 500),
+    ], [240, 700, 0, 0, 0]);
   }
 }
 
