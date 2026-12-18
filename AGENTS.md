@@ -98,41 +98,60 @@ of program (`docs/CYCLES.md`).
   (needs the risc0 guest toolchain; `cycles_match_docs_cycles_md` checks `docs/CYCLES.md`), and
   `node --test` (JS SDK and the browser's logic). The module's tests run in `module.yml`. The full
   list is README §Tests.
-- The Basecamp module (`module/`, `program_registry` 0.5.4) and its app (`registry_browser`
-  0.4.2, needs module >= 0.5.4; both pinned to `logos-module-builder` `c1572d8` for Basecamp
-  0.4.2; one column with Back below about 760 px of content; render it
+- The Basecamp module (`module/`, `program_registry` 0.5.5) and its app (`registry_browser`
+  0.4.3, needs module >= 0.5.5; both pinned to `logos-module-builder` `c1572d8` for Basecamp
+  0.4.2; one column with a pinned Back button outside the Flickable below about 760 px of content; render it
   with `registry_browser/tools/render.py`, which also probes every item for running past the
   window's right edge, from answers built by `tools/answers_from_list.py` out of a read-only
-  `lezreg --network testnet list --json`): `program_registry` 0.5.4 reports `"platform"` and
+  `lezreg --network testnet list --json`): `program_registry` 0.5.5 reports `"platform"` and
   `"blob_mirrors"` in `config_get` (`blob_mirrors`: list of up to 4 `https://` base URLs ending in
   `/`, validated like `storage_api`, default `["https://registry.nameswallet.app/blob/"]`, editable
   via `config_set` by trusted callers and passed into every `FetchConfig` in `get_idl`,
-  `list_unified`, and `check_app`; `sdk/rust/src/idl.rs` tries `FetchConfig.mirrors` after cache,
-  own directories, and the Storage node with 2 s connect / 5 s total timeouts, `MAX_IDL` limit,
-  sha256 + size check, cache on hit, `IdlSource::Mirror`, skips Storage backoff when the node is
-  unreachable, and skips the extra `node.info()` probe on single-attempt fetches), trusts both `registry_browser` and `registry_browser_backend` in `TRUSTED_APPS`,
-  uses hash-checked git fallback (`idl::fetch_entry_idl`) in `list_unified`, `check_app`, and
-  `get_idl` when no local Storage HTTP node runs, keeps community app listings (tagged `"app"`, or
-  carrying a descriptor with `catalog`/release `files`) as their own unified cards in `list_unified`
-  (rather than hiding them inside a Deployer program's `alternatives`), and returns the bound
-  hash-checked descriptor from `check_app`. `registry_browser` 0.4.2 loads the initial list and
-  search pages with `check_lns: false` so rows show immediately (keeping scroll position when
-  appending page 2+), runs background LNS checks in
-  8-entry cursor batches over loaded entries (merging by address while keeping selection, scroll,
-  and full `check_app` verdicts, pausing for any user action, showing `"Checking names: N of M…"`
-  while running, and retrying a detail call once if it timed out behind an in-flight list call),
-  then runs background `check_app` one at a time (at most 6 per list load, paused while `userBusy`,
-  showing `"Checking apps: N of M…"`) for entries whose LNS name has an `app.<module>` record
-  (status `unchecked`) so the Verified filter populates on launch, and filters as you type (250 ms
-  debounce; Enter and Search still work) using `rankQuery(u, query)` (strips leading `lns://` or
-  `lns:`, splits punctuation, whole-word/prefix scoring over normalised module/title/LNS with exact
-  word edge 50 vs 45, program id 4+ prefix only when `hasProgram`, developer, description/note/repo
-  owner+name/tags excluding `app`, `in-trust`, trust holder text, and catalog URL, ordered by score
-  then newest); it
+  `list_unified`, and `check_app`; `sdk/rust/src/idl.rs` serves verified sha256-addressed blobs
+  from the on-disk cache via `fetch_cached_idl` with zero network I/O and drops corrupt cache
+  files, tries `FetchConfig.mirrors` after cache, own directories, and the Storage node with 2 s
+  connect / 5 s total timeouts, `MAX_IDL` limit, sha256 + size check, cache on hit,
+  `IdlSource::Mirror`, skips Storage backoff when the node is unreachable, and skips the extra
+  `node.info()` probe on single-attempt fetches), persists entry-bound `app_checks` verdicts on
+  disk (keyed and bound identically to memory, expiring after 5 minutes of real time, dropping any
+  corrupt/mismatched entry), checks the verified disk cache before `IDL_MISSES` (and lets explicit
+  `refresh: true` bypass `IDL_MISSES`), skips `git_fallback` for pure apps in `list_unified`,
+  exposes `inspect_repo` (reads a GitHub repo's root `metadata.json` for `+ Add` Guess), trusts
+  both `registry_browser` and `registry_browser_backend` in `TRUSTED_APPS`, uses hash-checked git
+  fallback (`idl::fetch_entry_idl`) in `list_unified`, `check_app`, and `get_idl` when no local
+  Storage HTTP node runs, keeps community app listings (tagged `"app"`, or carrying a descriptor
+  with `catalog`/release `files`) as their own unified cards in `list_unified` (rather than hiding
+  them inside a Deployer program's `alternatives`), and returns the bound hash-checked descriptor
+  from `check_app`. `sdk/rust/src/app_verify.rs` formats unavailable descriptor errors in plain
+  words (no Rust Debug output) and allows multi-app repositories to declare `"modules": [...]`
+  (up to 16 validated module names under the same `author`) in root `metadata.json` while keeping
+  N6's root-only `metadata.json` protection. `registry_browser` 0.4.3 loads the initial list pages
+  with `check_lns: false, fetch_descriptors: false` so chain rows plus disk-cached descriptors and
+  fresh verdicts appear immediately without waiting for background checks (keeping scroll position
+  when appending page 2+), then runs background descriptor+LNS batches (`check_lns: true,
+  fetch_descriptors: true`, 8-entry cursor batches, merging by address while keeping selection,
+  scroll, and full `check_app` verdicts, pausing for any user action, showing `"Checking names: N
+  of M…"` while running, and retrying a detail call once if it timed out behind an in-flight list
+  call), then runs background `check_app` one at a time (at most 6 per list load, paused while
+  `userBusy`, showing `"Checking apps: N of M…"`) for entries whose LNS name has an `app.<module>`
+  record (status `unchecked`) so the Verified filter populates on launch; shows a fourth `"4. Entry
+  descriptor"` check row whenever a verdict is unbound or unreadable, labels differing community
+  listing vs deployer freshness side by side (`Listing: Fresh` + `Deployer: Stale`), places the
+  Install card before the trust box and Three checks, uses `"Install Local Package"` and friendly
+  platform labels, counts only repository-backed apps in the `Installable` pill, hides author
+  Update…/Freeze… controls unless the user is the entry's author, resets unfocused `Field` cursor
+  to 0 so long descriptions aren't clipped at the start, keeps `Clear` fixed beside `Search`,
+  scrolls `+ Add` Preview errors into view, reads GitHub `metadata.json` for Guess (falling back
+  to URL), always shows `.well-known/lns-claim.txt` in held-in-trust claim steps, and filters as
+  you type (250 ms debounce; Enter and Search still work) using `rankQuery(u, query)` (strips
+  leading `lns://` or `lns:`, splits punctuation and camelCase/joined names, matches multi-word
+  space-removed queries, weights title/module > LNS > program id (4+ prefix, `hasProgram` only) >
+  developer > tags (20) > description/note/repo (10) excluding `app`, `in-trust`, trust holder
+  text, and catalog URL, ordered by score, apps before bare programs, then newest); it
   ships a C++ backend (`registry_browser_backend`,
   `"backend": "module"`) that carries every `program_registry` call from the screen over
   `logos::LpClient("program_registry", moduleName())` (`callRegistry` / `registryReplied` with an
-  allowlist of the 19 methods `Main.qml` uses; never QML `logos.callModuleAsync`) and forwards
+  allowlist of the 20 methods `Main.qml` uses; never QML `logos.callModuleAsync`) and forwards
   click-triggered `apps.install`, `basecamp.repositories.manage`, `basecamp.packages.open`, and
   `basecamp.apps.launch` through `intents_module` (`logos.bind_intents("intents_module")`, never
   through `program_registry` or QML `logos.request`), returning `{ok, data, error}` to QML; app
