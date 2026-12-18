@@ -5,7 +5,7 @@ import { programSectionNote, requestLines, clean, requestTitle, shortId, answer,
   FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, clampScrollY, unified, verdictBadge, checkText, legRows, failedLine, rowPills, detailPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
-  versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
+  versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, applyRepoGuess, ACCOUNT_HELP,
   CLAIM_ISSUE_URL, INSTALL_URL, WALLET_URL, openableUrl, wantsAllPages, listStatus, emptyText,
   safeCatalogUrl, platformFiles, installTarget, installExpect, installOutcome, manageReposOutcome, openPackagesOutcome,
   appListingBadge, programAppListings } from "./qml/logic.mjs";
@@ -1386,6 +1386,36 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
     check("0.4.3 #3: 'wallet' puts Names Wallet (tag wallet) above description/note mentions",
       shownItems([mcpApp, hushrate, chunkTech, namesNoDesc], "wallet", true)[0].module,
       "names_ui");
+  }
+
+  // 4: Add -> Preview scrolls the error into view and places NoticeText next to Preview.
+  {
+    const prepBody = (mainQmlSrc.match(/function preparePlan\(\)[\s\S]*?\n    \}/) || [""])[0];
+    const previewErrScrolls = (prepBody.match(/"add-preview"\)[\s\S]{0,60}scrollAddToEnd/g) || []).length;
+    check("0.4.3 #4: preparePlan scrolls every add-preview error into view", previewErrScrolls >= 4, true);
+  }
+
+  // 5: Guess from repository prefers metadata.json (inspect_repo) over repo URL slug, falls back cleanly.
+  {
+    const fromMeta = applyRepoGuess("https://github.com/jefdiesel/vest", {
+      found: true, source: "metadata.json", module: "vesting_ui", lns_name: "vest", modules: ["vesting_ui"],
+    });
+    const multiMeta = applyRepoGuess("https://github.com/jefdiesel/logos-names", {
+      found: true, source: "metadata.json", module: "names_ui", lns_name: "names", modules: ["names_ui", "chunktech"],
+    });
+    const fallback = applyRepoGuess("https://github.com/jefdiesel/vest", { found: false, source: "url" });
+    const badMod = applyRepoGuess("https://github.com/jefdiesel/vest", { found: true, module: "../evil" });
+    check("0.4.3 #5: applyRepoGuess prefers metadata.json name & lns_name over repo slug", [
+      fromMeta.module, fromMeta.fromMetadata, fromMeta.lnsName,
+      multiMeta.module, multiMeta.hint.includes("chunktech"),
+      fallback.module, fallback.fromMetadata,
+      badMod.module, badMod.fromMetadata,
+    ], [
+      "vesting_ui", true, "vest",
+      "names_ui", true,
+      "vest", false,
+      "vest", false,
+    ]);
   }
 }
 

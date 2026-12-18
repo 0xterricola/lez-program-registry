@@ -37,6 +37,7 @@ bool isAllowedRegistryMethod(const std::string& method)
         "get_idl",
         "check_app",
         "check_claim",
+        "inspect_repo",
         "plan_add",
         "confirm_add",
         "prepare_update",

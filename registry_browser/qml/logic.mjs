@@ -1026,6 +1026,22 @@ export function moduleGuessHint(repoUrl, guess) {
   return `“${clean(guess)}” is only a guess from the repository's name and may be wrong. The module name is the "name" field of the repository's metadata.json${where ? " (" + where + ")" : ""}: copy it from there.`;
 }
 
+/** Result of "Guess from repository": prefers `metadata.json` (`inspect_repo` reply) over the URL
+ *  slug, and falls back to `suggestModule(repoUrl)` when `metadata.json` is absent or unreadable. */
+export function applyRepoGuess(repoUrl, reply) {
+  if (reply && reply.found && isModuleName(reply.module)) {
+    const mod = clean(reply.module);
+    const lns = lnsNameText(reply.lns_name || "");
+    const extras = list(reply.modules).filter((m) => m && m !== mod && isModuleName(m)).map(clean);
+    const hint = extras.length
+      ? `Read “${mod}” from metadata.json (this repository also lists: ${extras.join(", ")}).`
+      : `Read “${mod}” from metadata.json.`;
+    return { module: mod, fromMetadata: true, lnsName: lns, hint: hint };
+  }
+  const fallback = suggestModule(repoUrl);
+  return { module: fallback, fromMetadata: false, lnsName: "", hint: moduleGuessHint(repoUrl, fallback) };
+}
+
 /** What "Your account" is, for someone who has never used lezreg. */
 export const ACCOUNT_HELP = "Your lezreg wallet is the LEZ wallet built into lezreg, the registry's command line: this app asks it to sign. "
   + "No wallet yet? Install lezreg (README, Install), run lezreg wallet account new public and paste the id it prints (Public/<id>) here. "

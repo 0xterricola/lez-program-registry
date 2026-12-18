@@ -222,6 +222,11 @@ pub trait ProgramRegistryModule: Send + 'static {
     /// Writing to `out_dir` is restricted to trusted callers (`code: "not_allowed"` otherwise).
     fn generate_stub(&mut self, input_json: String) -> String;
 
+    /// Checks a GitHub repository's default-branch `metadata.json` (`raw.githubusercontent.com`
+    /// only, no redirects, no proxy, size-capped) so `+ Add` can prefill the real module name
+    /// instead of guessing from the URL slug.
+    fn inspect_repo(&mut self, repo_url: String) -> String;
+
     /// Called once the module is wired to the host.
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
 }
@@ -625,6 +630,57 @@ fn metadata_label(m: &lezreg_sdk::RepoMetadataInput) -> String {
         lezreg_sdk::RepoMetadataInput::Present(_) => "present".into(),
         lezreg_sdk::RepoMetadataInput::Missing => "missing (the default branch has none)".into(),
         lezreg_sdk::RepoMetadataInput::Unavailable(w) => format!("unavailable: {}", clean(w)),
+    }
+}
+
+/// Pure helper for `inspect_repo`: fetches root `metadata.json` from a GitHub repository
+/// (`raw.githubusercontent.com` only, no redirects, size-capped) and returns its module name
+/// and optional LNS author claim for `+ Add`, or `found: false` so the caller falls back to URL.
+fn inspect_repo_with(repo_url: &str, http: &dyn github::Http) -> Value {
+    let Some((owner, repo)) = github::github_repo(repo_url) else {
+        return json!({
+            "found": false,
+            "source": "url",
+            "reason": "only GitHub repositories (https://github.com/<owner>/<repo>) can be read automatically",
+        });
+    };
+    match github::fetch_metadata(http, &owner, &repo, "metadata.json") {
+        lezreg_sdk::RepoMetadataInput::Present(raw) => match lezreg_sdk::RepoMetadata::parse(&raw) {
+            Ok(meta) if lezreg_sdk::app_descriptor::is_entry_module_name(&meta.name) => {
+                let lns_name = meta.lns_author_claim().ok().flatten();
+                json!({
+                    "found": true,
+                    "source": "metadata.json",
+                    "repo": format!("https://github.com/{owner}/{repo}"),
+                    "module": clean(&meta.name),
+                    "modules": meta.modules.iter().map(|m| clean(m)).collect::<Vec<_>>(),
+                    "title": meta.title.as_deref().map(clean),
+                    "version": meta.version.as_deref().map(clean),
+                    "lns_name": lns_name,
+                    "description": meta.description.as_deref().map(clean),
+                })
+            }
+            Ok(_) => json!({
+                "found": false,
+                "source": "url",
+                "reason": "metadata.json `name` is not a valid module name",
+            }),
+            Err(e) => json!({
+                "found": false,
+                "source": "url",
+                "reason": format!("metadata.json is not valid: {}", clean(&e.to_string())),
+            }),
+        },
+        lezreg_sdk::RepoMetadataInput::Missing => json!({
+            "found": false,
+            "source": "url",
+            "reason": "the repository has no metadata.json on its default branch",
+        }),
+        lezreg_sdk::RepoMetadataInput::Unavailable(why) => json!({
+            "found": false,
+            "source": "url",
+            "reason": clean(&why),
+        }),
     }
 }
 
@@ -2326,6 +2382,20 @@ impl ProgramRegistryModule for ProgramRegistry {
                 input["lns_name"] = json!(check.verdict.publisher);
             }
             app_ops::run_stub_generation(&input, self.registry, allow_write)
+        })())
+    }
+
+    fn inspect_repo(&mut self, repo_url: String) -> String {
+        reply((|| {
+            let caller = calling();
+            let me = caller.identity();
+            let now = now_ms();
+            let calls = if trusted(&caller) { CHECK_CALLS_PER_MINUTE_TRUSTED } else { CHECK_CALLS_PER_MINUTE };
+            if !take_allowance(&CHECK_CALLS, &me, calls, now).map_err(|f| f.message)? {
+                return Err("this app asked for too many checks in the last minute: try again shortly".to_owned());
+            }
+            let http = github::Https::with_user_agent("lezreg-program-registry-module");
+            Ok(inspect_repo_with(&repo_url, &http))
         })())
     }
 }
@@ -4133,5 +4203,25 @@ mod lez_testnet_default {
         std::fs::write(&path, r#"{"v":1,"entries":[{"key":"wrong","caller":"c","at":1700000000000,"ttl":300000,"answer":{},"verdict":{}}]}"#).unwrap();
         assert!(load_app_checks_from(&path, now).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_repo_reads_metadata_json_and_falls_back_on_missing() {
+        let f = github::tests::Fixtures::default().with(
+            &github::metadata_url("jefdiesel", "vest", "metadata.json"),
+            200,
+            r#"{"name":"vesting_ui","author":"lns:vest","title":"Vest","version":"0.11.2"}"#,
+        );
+        let ok = inspect_repo_with("https://github.com/jefdiesel/vest", &f);
+        assert_eq!(ok["found"], true);
+        assert_eq!(ok["module"], "vesting_ui");
+        assert_eq!(ok["lns_name"], "vest");
+        // Missing metadata.json returns found: false so caller falls back to URL.
+        let miss = inspect_repo_with("https://github.com/jefdiesel/no-meta", &f);
+        assert_eq!(miss["found"], false);
+        assert_eq!(miss["source"], "url");
+        // Non-GitHub URL never hits HTTP and returns found: false.
+        let non_gh = inspect_repo_with("https://offlinezcash.com/", &f);
+        assert_eq!(non_gh["found"], false);
     }
 }

@@ -568,6 +568,9 @@ Item {
     function startAdd() {
         addFollow = false
         guessHint = ""
+        guessFromMetadata = false
+        guessBusy = false
+        guessGen++
         if (noticeWhere !== "top") notice = ""
         selected = null
         change = null
@@ -600,18 +603,20 @@ Item {
         change = null
         addSheet = false
         var why = Logic.addProblem(addForm)
-        if (why) { say(why, "add-preview"); return }
+        if (why) { say(why, "add-preview"); Qt.callLater(scrollAddToEnd); return }
         if (addUseName && !(nameState && nameState.usable)) {
             say("Check the LNS name first (it must be registered, and yours), or untick “Name it”.", "add-preview")
+            Qt.callLater(scrollAddToEnd)
             return
         }
         if (remote && !remoteOk) {
             say("This sequencer (" + config.sequencer + ") is not on this machine: an entry there spends real funds. Tick the box first.", "add-preview")
+            Qt.callLater(scrollAddToEnd)
             return
         }
         planBusy = true
         ask("plan_add", [JSON.stringify(Logic.addInput(addForm))], function(v) { plan = v; planBusy = false; Qt.callLater(scrollAddToEnd) },
-            function(e, code) { planBusy = false; say(e + (code ? " (" + code + ")" : ""), "add-preview") }, 60000)
+            function(e, code) { planBusy = false; say(e + (code ? " (" + code + ")" : ""), "add-preview"); Qt.callLater(scrollAddToEnd) }, 60000)
     }
 
     /// Preview: takes what is typed in the form, then asks for a plan.
@@ -633,15 +638,46 @@ Item {
     onRemoteOkChanged: if (!remoteOk) formEdited()
     onAddDeployerChanged: formEdited()
 
-    /// Guess from repository: the repository's name, with a hint saying where the real one is.
+    /// Guess from repository: prefers metadata.json on GitHub via inspect_repo, falling back to URL.
     property string guessHint: ""
     property string guessedModule: ""
+    property bool guessFromMetadata: false
+    property bool guessBusy: false
+    property int guessGen: 0
+    function applyGuessResult(res) {
+        addModule = res.module
+        moduleField.text = res.module
+        guessedModule = res.module
+        guessFromMetadata = !!res.fromMetadata
+        guessHint = res.hint
+        if (res.lnsName && addName === "") {
+            addName = res.lnsName
+            nameField.text = res.lnsName
+        }
+    }
     function guessModule() {
         addRepo = repoField.text.trim()
-        addModule = Logic.suggestModule(addRepo)
-        moduleField.text = addModule
-        guessedModule = addModule
-        guessHint = Logic.moduleGuessHint(addRepo, addModule)
+        var parsedRepo = Logic.parseRepoUrl(addRepo)
+        if (!parsedRepo.ok) {
+            applyGuessResult(Logic.applyRepoGuess(addRepo, null))
+            return
+        }
+        if (/^https:\/\/github\.com\//.test(parsedRepo.url) && bridgeReady) {
+            guessGen++
+            var g = guessGen
+            guessBusy = true
+            ask("inspect_repo", [parsedRepo.url], function(v) {
+                if (g !== root.guessGen) return
+                guessBusy = false
+                applyGuessResult(Logic.applyRepoGuess(parsedRepo.url, v))
+            }, function(e) {
+                if (g !== root.guessGen) return
+                guessBusy = false
+                applyGuessResult(Logic.applyRepoGuess(parsedRepo.url, null))
+            }, 15000)
+            return
+        }
+        applyGuessResult(Logic.applyRepoGuess(parsedRepo.url, null))
     }
 
     function reviewPlan() {
@@ -2080,10 +2116,10 @@ Item {
                         Labelled {
                             label: "Module name"
                             help: "The \"name\" in the app's metadata.json (for example bosphorus_ui)."
-                            Field { id: moduleField; onEdited: { root.formEdited(); if (text.trim() !== root.guessedModule) root.guessHint = "" } Layout.fillWidth: true; monospace: true; text: root.addModule; placeholder: "module_name"; onAccepted: root.addModule = text.trim() }
-                            Action { label: "Guess from repository"; onPressed: root.guessModule() }
+                            Field { id: moduleField; onEdited: { root.formEdited(); if (text.trim() !== root.guessedModule) { root.guessHint = ""; root.guessFromMetadata = false } } Layout.fillWidth: true; monospace: true; text: root.addModule; placeholder: "module_name"; onAccepted: root.addModule = text.trim() }
+                            Action { label: root.guessBusy ? "Reading metadata.json…" : "Guess from repository"; enabledNow: !root.guessBusy; onPressed: root.guessModule() }
                             Text { textFormat: Text.PlainText; visible: root.guessHint !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; text: root.guessHint
-                                   color: root.brass; font.family: root.sans; font.pixelSize: root.px(12) }
+                                   color: root.guessFromMetadata ? root.good : root.brass; font.family: root.sans; font.pixelSize: root.px(12) }
                         }
                         Labelled {
                             label: "Your account"
@@ -2160,6 +2196,7 @@ Item {
                         Tick { visible: root.remote; Layout.fillWidth: true; alarming: true; checked: root.remoteOk; onToggled: root.remoteOk = !root.remoteOk
                                label: "This entry spends real funds on " + Logic.clean(root.config ? root.config.sequencer : "") }
 
+                        NoticeText { at: "add-preview" }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
@@ -2171,7 +2208,6 @@ Item {
                             }
                             Text { textFormat: Text.PlainText; text: "Nothing is sent: the module builds the entry and shows you what it would write and cost."; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12); Layout.fillWidth: true; wrapMode: Text.Wrap }
                         }
-                        NoticeText { at: "add-preview" }
 
                         // The plan: what would be written, and the stub site at lns://<name>.
                         Rectangle {
