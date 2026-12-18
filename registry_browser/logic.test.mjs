@@ -1127,6 +1127,36 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
       /function\(e,\s*code\)\s*\{\s*if \(gen !== root\.listGen\) return\s*appCheckInFlight = false/.test(appCheckBody),
     ], [true, true]);
   }
+
+  // Finding 5 (#5): search strips leading lns:// or lns: and treats :()[]"',; as spaces.
+  {
+    const lnsNames = unified({
+      address: "S1", seq: 20, is_pure_app: true, module: "names_ui", title: "Names Wallet", lns_name: "names",
+      entry: { name: "names_ui", tags: ["app", "lns"], description: 'Manage (LEZ) "Logos" [beta], \'fast\'; key:val' },
+      descriptor: { module: "names_ui", title: "Names Wallet", lns_name: "names" },
+    });
+    const lnsChess = unified({
+      address: "S2", seq: 30, is_pure_app: true, module: "chess_ui", title: "Chess", lns_name: "chess",
+      entry: { name: "chess_ui", tags: ["app"] },
+      descriptor: { module: "chess_ui", title: "Chess", lns_name: "chess" },
+    });
+    check("0.4.2 #5: search strips leading lns:// and lns: (but keeps bare lns)", [
+      rankQuery(lnsNames, "lns://names"),
+      rankQuery(lnsNames, "lns:names"),
+      rankQuery(lnsNames, "LNS://Names"),
+      rankQuery(lnsChess, "lns://chess"),
+      rankQuery(lnsNames, "lns") > 0,
+      shownItems([lnsNames, lnsChess], "lns://chess", true).map((u) => u.module),
+    ], [100, 100, 100, 100, true, ["chess_ui"]]);
+    check("0.4.2 #5: searchNorm treats :()[]\"',; as spaces", [
+      rankQuery(lnsNames, "lez") > 0,
+      rankQuery(lnsNames, "logos") > 0,
+      rankQuery(lnsNames, "beta") > 0,
+      rankQuery(lnsNames, "fast") > 0,
+      rankQuery(lnsNames, "key") > 0,
+      rankQuery(lnsNames, "val") > 0,
+    ], [true, true, true, true, true, true]);
+  }
 }
 
 console.log(failures ? `${failures} FAILED` : "all ok");

@@ -673,13 +673,19 @@ export function emptyText(st) {
   return "Nothing matches.";
 }
 
-/** Normalise search text: lower case; `_`, `-`, `.`, `/` count as spaces. */
+/** Normalise search text: lower case; `_`, `-`, `.`, `/` and common punctuation count as spaces. */
 function searchNorm(s) {
   return String(s === undefined || s === null ? "" : s)
     .toLowerCase()
-    .replace(/[_\-./]+/g, " ")
+    .replace(/[_\-./:()\[\]"',;]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+/** Normalise a search query, stripping a leading `lns://` or `lns:` prefix first. */
+function queryNorm(query) {
+  const raw = String(query === undefined || query === null ? "" : query).trim().replace(/^lns:(\/\/)?/i, "");
+  return searchNorm(raw);
 }
 
 function searchWords(s) {
@@ -701,7 +707,7 @@ function hasWordPrefix(words, qw) {
  *  Weights: exact module/title/LNS name = 100; word of those = 50; program id prefix (4+ chars) = 40;
  *  developer = 30; description, note, repository owner/name and tags = 10. */
 export function rankQuery(u, query) {
-  const qNorm = searchNorm(query);
+  const qNorm = queryNorm(query);
   if (!qNorm || !u) return 0;
   const qWords = qNorm.split(" ");
   const e = u.entry || {};
@@ -765,7 +771,7 @@ export function rankQuery(u, query) {
 
 /** Whether a row matches the search box (true for an empty query). */
 export function matchesQuery(u, query) {
-  if (!searchNorm(query)) return true;
+  if (!queryNorm(query)) return true;
   return rankQuery(u, query) > 0;
 }
 
@@ -790,7 +796,7 @@ export function filterItems(items, filter, account) {
 export function shownItems(items, query, unifiedOk) {
   const arr = list(items);
   if (!unifiedOk) return arr;
-  if (!searchNorm(query)) return arr;
+  if (!queryNorm(query)) return arr;
   const scored = [];
   for (let i = 0; i < arr.length; i++) {
     const u = arr[i];
