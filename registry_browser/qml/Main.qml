@@ -50,15 +50,30 @@ Item {
     property int loadedRawCount: 0
     property int lnsChecked: 0
     property int lnsTotal: 0
+    property bool appCheckInFlight: false
+    property var appCheckQueue: []      // entry addresses awaiting background check_app
+    property var appCheckSeen: []       // addresses already queued in this list load (capped at BG_APP_CHECK_LIMIT)
+    property int appCheckDone: 0
+    property int appCheckTotal: 0
+    readonly property bool appCheckActive: appCheckInFlight || appCheckQueue.length > 0
     readonly property bool userBusy: userCallsInFlight > 0 || installBusy || navBusy !== "" || loading
     onUserBusyChanged: {
-        if (!userBusy && lnsActive && !lnsInFlight) lnsQueueTimer.restart()
+        if (!userBusy) {
+            if (lnsActive && !lnsInFlight && !appCheckInFlight) lnsQueueTimer.restart()
+            else if (!lnsActive && !lnsInFlight && !appCheckInFlight && appCheckQueue.length > 0) appCheckTimer.restart()
+        }
     }
     Timer {
         id: lnsQueueTimer
         interval: 60
         repeat: false
         onTriggered: root.runNextLnsBatch()
+    }
+    Timer {
+        id: appCheckTimer
+        interval: 60
+        repeat: false
+        onTriggered: root.runNextAppCheck()
     }
     Timer {
         id: searchDebounceTimer
@@ -240,6 +255,7 @@ Item {
                 done(a.value)
             } else if (isDetail && detailGen === root.openGen && Logic.shouldRetryDetail(a.code, retried, behindList)) {
                 lnsQueueTimer.stop()
+                appCheckTimer.stop()
                 var retryOpts = Object.assign({}, o, { retried: true })
                 root.ask(method, args, done, failed, patience, retryOpts)
             } else {
@@ -268,6 +284,7 @@ Item {
     readonly property int maxPages: 40 // 1,000 entries; past that, More reads on
     function resetLnsQueue() {
         lnsQueueTimer.stop()
+        appCheckTimer.stop()
         lnsActive = false
         lnsInFlight = false
         lnsCursor = ""
@@ -275,6 +292,11 @@ Item {
         loadedRawCount = 0
         lnsChecked = 0
         lnsTotal = 0
+        appCheckInFlight = false
+        appCheckQueue = []
+        appCheckSeen = []
+        appCheckDone = 0
+        appCheckTotal = 0
     }
     function loadList(more) {
         if (!more) { listGen++; pagesRead = 0; resetLnsQueue() }
@@ -300,7 +322,7 @@ Item {
             lnsTotal = items.length
             if (items.length > 0 && lnsRawDone < loadedRawCount) {
                 lnsActive = true
-                if (!userBusy && !lnsInFlight) lnsQueueTimer.restart()
+                if (!userBusy && !lnsInFlight && !appCheckInFlight) lnsQueueTimer.restart()
             }
             readRest()
         }, function(e, code) {
@@ -320,13 +342,15 @@ Item {
     }
 
     function runNextLnsBatch() {
-        if (!unifiedOk || !lnsActive || lnsInFlight || userBusy) return
+        if (!unifiedOk || !lnsActive || lnsInFlight || appCheckInFlight || userBusy) return
         if (items.length === 0 || lnsRawDone >= loadedRawCount || (lnsRawDone > 0 && lnsCursor === "")) {
             lnsActive = false
+            if (!userBusy && appCheckQueue.length > 0) appCheckTimer.restart()
             return
         }
         if (next !== "" && lnsCursor !== "" && lnsCursor === next) {
             lnsActive = false
+            if (!userBusy && appCheckQueue.length > 0) appCheckTimer.restart()
             return
         }
         var gen = listGen
@@ -355,6 +379,17 @@ Item {
                 restoreScroll()
                 Qt.callLater(restoreScroll)
             }
+            var batchRows = []
+            for (var bi = 0; bi < got.length; bi++) {
+                var ga = got[bi] && got[bi].address
+                if (ga && merged.byAddress[ga]) batchRows.push(merged.byAddress[ga])
+            }
+            var addChecks = Logic.pickBgAppChecks(batchRows, appCheckSeen, Logic.BG_APP_CHECK_LIMIT)
+            if (addChecks.length > 0) {
+                appCheckSeen = appCheckSeen.concat(addChecks)
+                appCheckQueue = appCheckQueue.concat(addChecks)
+                appCheckTotal = appCheckSeen.length
+            }
             lnsRawDone += rawBatch
             lnsChecked = Math.min(items.length, lnsChecked + (merged.matched || got.length))
             lnsTotal = items.length
@@ -362,6 +397,7 @@ Item {
             lnsCursor = nextCur
             if (rawBatch === 0 || nextCur === "" || nextCur === sentCursor || (root.next !== "" && nextCur === root.next) || lnsRawDone >= loadedRawCount) {
                 lnsActive = false
+                if (!userBusy && appCheckQueue.length > 0) appCheckTimer.restart()
             } else if (!userBusy) {
                 lnsQueueTimer.restart()
             }
@@ -369,7 +405,64 @@ Item {
             if (gen !== root.listGen) return
             lnsInFlight = false
             lnsActive = false
+            if (!userBusy && appCheckQueue.length > 0) appCheckTimer.restart()
         }, 60000, { background: true })
+    }
+
+    function runNextAppCheck() {
+        if (!unifiedOk || lnsActive || lnsInFlight || appCheckInFlight || userBusy) return
+        while (appCheckQueue.length > 0) {
+            var addr = appCheckQueue[0]
+            appCheckQueue = appCheckQueue.slice(1)
+            var u = null
+            for (var i = 0; i < items.length; i++) {
+                if (items[i] && items[i].address === addr) { u = items[i]; break }
+            }
+            if (!u || !u.lnsName || u.isVerified || (u.verdict && (Number(u.verdict.checked_at) > 0 || u.verdict.status === "mismatch"))) {
+                appCheckDone++
+                continue
+            }
+            var input = Logic.checkInput(u, "")
+            if (!input) { appCheckDone++; continue }
+            var gen = listGen
+            appCheckInFlight = true
+            ask("check_app", [JSON.stringify(input)], function(v) {
+                if (gen !== root.listGen) return
+                appCheckInFlight = false
+                appCheckDone++
+                var applied = Logic.applyVerdictByAddress(items, addr, v)
+                if (applied.changed) {
+                    var savedY = list.contentY
+                    items = applied.items
+                    if (selected && selected.address === addr && applied.updated) {
+                        selected = applied.updated
+                    }
+                    var restoreScroll = function() {
+                        var maxY = Math.max(0, list.contentHeight - list.height)
+                        list.contentY = Math.min(savedY, maxY)
+                    }
+                    restoreScroll()
+                    Qt.callLater(restoreScroll)
+                }
+                if (!userBusy) {
+                    if (lnsActive && !lnsInFlight) lnsQueueTimer.restart()
+                    else if (appCheckQueue.length > 0) appCheckTimer.restart()
+                }
+            }, function(e, code) {
+                if (gen !== root.listGen) return
+                appCheckInFlight = false
+                if (code === "rate_limited") {
+                    appCheckQueue = []
+                } else {
+                    appCheckDone++
+                    if (!userBusy) {
+                        if (lnsActive && !lnsInFlight) lnsQueueTimer.restart()
+                        else if (appCheckQueue.length > 0) appCheckTimer.restart()
+                    }
+                }
+            }, 60000, { background: true })
+            return
+        }
     }
 
     function loadLegacy(more) {
@@ -1236,7 +1329,10 @@ Item {
                 radius: 8; color: root.card; border.color: root.line
                 readonly property var st: ({ loading: root.loading, problem: root.problem, query: root.query, filter: root.filter, shown: root.shown.length,
                                              items: root.items.length, total: root.total, next: root.next, all: root.unifiedOk,
-                                             checkingNames: root.lnsActive, checkedNames: root.lnsChecked, namesTotal: root.lnsTotal })
+                                             checkingNames: root.lnsActive, checkedNames: root.lnsChecked, namesTotal: root.lnsTotal,
+                                             checkingApps: !root.lnsActive && root.appCheckActive,
+                                             checkedApps: Math.min(root.appCheckTotal, root.appCheckDone + (root.appCheckInFlight ? 1 : 0)),
+                                             appsTotal: root.appCheckTotal })
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 10; spacing: 6
                     Text { textFormat: Text.PlainText;

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 // Checks the browser's own logic (qml/logic.mjs, which qml/Main.qml imports) without a QML
 // engine. Run with: node registry_browser/logic.test.mjs
 import { programSectionNote, requestLines, clean, requestTitle, shortId, answer, kindOf, kindBadge, freshnessText, idlSummary, labelText, when, changeLines, jobText,
-  FILTERS, LNS_BATCH_SIZE, accountText, listOptions, mergeByAddress, shouldRetryDetail, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
+  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, unified, verdictBadge, checkText, legRows, failedLine, rowPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, descriptorRows,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, ACCOUNT_HELP,
@@ -1057,6 +1057,76 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
     /ask\("list_unified"[\s\S]*?function\(v\)\s*\{\s*if \(gen !== root\.listGen\) return\s*lnsInFlight = false/.test(lnsBatchBody),
     /function\(e,\s*code\)\s*\{\s*if \(gen !== root\.listGen\) return\s*lnsInFlight = false/.test(lnsBatchBody),
   ], [true, true]);
+
+  // Finding 3 (#1): status line shows "Checking apps: 2 of 5…" and Main.qml queues background check_app.
+  check("0.4.2 #1: listStatus shows Checking apps while background app checks run", [
+    listStatus(st({ items: 31, total: 31, checkingApps: true, checkedApps: 2, appsTotal: 5 })),
+    listStatus(st({ items: 31, total: 31, query: "wallet", shown: 2, checkingApps: true, checkedApps: 2, appsTotal: 5 })),
+  ], [
+    "Checking apps: 2 of 5…",
+    "2 matching “wallet” (the whole registry) · Checking apps: 2 of 5…",
+  ]);
+  check("0.4.2 #1: Main.qml runs background check_app queue using Logic.pickBgAppChecks and Logic.applyVerdictByAddress",
+    mainQmlSrc.includes("Logic.pickBgAppChecks(") && mainQmlSrc.includes("Logic.applyVerdictByAddress(")
+      && /ask\("check_app"[\s\S]*?\{\s*background:\s*true\s*\}/.test(mainQmlSrc), true);
+  check("0.4.2 #1: BG_APP_CHECK_LIMIT is 6", BG_APP_CHECK_LIMIT, 6);
+  {
+    const mkUnchecked = (i, extra) => unified(Object.assign({
+      address: "U" + i, seq: 100 - i, module: "app_" + i, title: "App " + i, lns_name: "app" + i,
+      is_pure_app: true, is_verified: false,
+      entry: { name: "app_" + i, idl: { sha256: "h" + i } },
+      verdict: { status: "unchecked", is_verified: false, failed_leg: "leg1_lns" },
+    }, extra || {}));
+    const batch = [
+      mkUnchecked(1),
+      mkUnchecked(2, { verdict: { status: "held_in_trust", is_verified: false } }),
+      mkUnchecked(3, { verdict: { status: "listed", is_verified: false } }),
+      mkUnchecked(4, { verdict: { status: "unchecked", is_verified: false, checked_at: 1700000000000 } }),
+      mkUnchecked(5, { lns_name: "" }),
+      mkUnchecked(6, { is_verified: true, verdict: { status: "verified_digest", is_verified: true, binding: { entry: "U6", module: "app_6", descriptor_sha256: "h6" } } }),
+      mkUnchecked(7),
+      mkUnchecked(8),
+      mkUnchecked(9),
+      mkUnchecked(10),
+      mkUnchecked(11),
+      mkUnchecked(12),
+    ];
+    const first = pickBgAppChecks(batch, [], BG_APP_CHECK_LIMIT);
+    check("0.4.2 #1: pickBgAppChecks picks only unchecked LNS-record entries and caps at 6",
+      first, ["U1", "U7", "U8", "U9", "U10", "U11"]);
+    check("0.4.2 #1: pickBgAppChecks respects already-seen cap across batches",
+      pickBgAppChecks([mkUnchecked(12), mkUnchecked(13)], first, BG_APP_CHECK_LIMIT), []);
+    check("0.4.2 #1: pickBgAppChecks deduplicates seen addresses",
+      pickBgAppChecks([mkUnchecked(1), mkUnchecked(7)], ["U1"], BG_APP_CHECK_LIMIT), ["U7"]);
+
+    // Bound verified verdict from background check_app populates Verified filter; unbound does not.
+    const rows = [mkUnchecked(1), mkUnchecked(7)];
+    check("0.4.2 #1: Verified filter starts at 0 before background check_app", filterItems(rows, "verified", "").length, 0);
+    const boundOk = applyVerdictByAddress(rows, "U1", {
+      status: "verified_digest", is_verified: true, checked_at: 1700000010000,
+      binding: { entry: "U1", module: "app_1", descriptor_sha256: "h1" },
+    });
+    check("0.4.2 #1: bound check_app verdict counts in Verified filter", [
+      boundOk.changed,
+      boundOk.updated.isVerified,
+      filterItems(boundOk.items, "verified", "").map((u) => u.address),
+    ], [true, true, ["U1"]]);
+    const unbound = applyVerdictByAddress(boundOk.items, "U7", {
+      status: "verified", is_verified: true, checked_at: 1700000010000,
+      binding: { entry: "U7", module: "app_7", descriptor_sha256: "WRONG" },
+    });
+    check("0.4.2 #1: unbound background check_app verdict never counts as Verified", [
+      unbound.updated.isVerified,
+      filterItems(unbound.items, "verified", "").map((u) => u.address),
+    ], [false, ["U1"]]);
+
+    // runNextAppCheck checks listGen before clearing appCheckInFlight in both callbacks.
+    const appCheckBody = (mainQmlSrc.match(/function runNextAppCheck\(\)[\s\S]*?\n    \}/) || [""])[0];
+    check("0.4.2 #1: runNextAppCheck checks listGen before clearing appCheckInFlight in both callbacks", [
+      /ask\("check_app"[\s\S]*?function\(v\)\s*\{\s*if \(gen !== root\.listGen\) return\s*appCheckInFlight = false/.test(appCheckBody),
+      /function\(e,\s*code\)\s*\{\s*if \(gen !== root\.listGen\) return\s*appCheckInFlight = false/.test(appCheckBody),
+    ], [true, true]);
+  }
 }
 
 console.log(failures ? `${failures} FAILED` : "all ok");

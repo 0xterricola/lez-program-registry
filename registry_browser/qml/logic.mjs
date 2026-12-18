@@ -283,6 +283,9 @@ export function accountText(s) {
 /** How many entries each background LNS check batch covers. */
 export const LNS_BATCH_SIZE = 8;
 
+/** Maximum background `check_app` calls per list load (keeps within module and GitHub limits). */
+export const BG_APP_CHECK_LIMIT = 6;
+
 /** The options for `list_unified`: `{ok, options}` or `{ok: false, error}`.
  *  Initial and search pages use `check_lns: false` so the list renders at once; background LNS
  *  batches pass `{ check_lns: true, limit: LNS_BATCH_SIZE }`. */
@@ -369,6 +372,51 @@ export function mergeByAddress(existing, incoming) {
     byAddress[updated.address] = updated;
   }
   return { items: next, byAddress: byAddress, changed: changed, matched: matched };
+}
+
+/** Picks entry addresses from an LNS-checked batch whose LNS name has an `app.<module>` record
+ *  (LNS-only status `unchecked`, not already verified or checked by `check_app`, and not already
+ *  seen in this list load), capped at `limit` total per list load. */
+export function pickBgAppChecks(items, seenAddresses, limit) {
+  const max = Number(limit) > 0 ? Number(limit) : BG_APP_CHECK_LIMIT;
+  const seen = {};
+  const prev = list(seenAddresses);
+  for (let i = 0; i < prev.length; i++) {
+    if (prev[i]) seen[String(prev[i])] = true;
+  }
+  const used = Object.keys(seen).length;
+  if (used >= max) return [];
+  const out = [];
+  const arr = list(items);
+  for (let i = 0; i < arr.length && used + out.length < max; i++) {
+    const u = arr[i];
+    if (!u || !u.address || seen[u.address]) continue;
+    if (!u.lnsName || u.isVerified) continue;
+    const v = u.verdict;
+    if (!v || v.status !== "unchecked" || Number(v.checked_at) > 0) continue;
+    seen[u.address] = true;
+    out.push(u.address);
+  }
+  return out;
+}
+
+/** Merges a `check_app` verdict into `existing` by entry address using `withVerdict` (bound-verdict
+ *  rules) and `mergeByAddress` (never downgrading a newer or stronger verdict). */
+export function applyVerdictByAddress(existing, address, verdict) {
+  const cur = list(existing);
+  const addr = String(address || "");
+  if (!addr || !verdict) return { items: cur, updated: null, changed: false };
+  let old = null;
+  for (let i = 0; i < cur.length; i++) {
+    if (cur[i] && cur[i].address === addr) {
+      old = cur[i];
+      break;
+    }
+  }
+  if (!old) return { items: cur, updated: null, changed: false };
+  const cand = withVerdict(old, verdict);
+  const m = mergeByAddress(cur, [cand]);
+  return { items: m.items, updated: m.byAddress[addr] || null, changed: m.changed };
 }
 
 /** Whether a detail call that timed out behind an in-flight list call should be retried once. */
@@ -589,7 +637,7 @@ export function wantsAllPages(query, filter) {
 }
 
 /** The line above the list. `st`: {loading, problem, query, filter, shown, items, total, next, all,
- *  checkingNames, checkedNames, namesTotal}
+ *  checkingNames, checkedNames, namesTotal, checkingApps, checkedApps, appsTotal}
  *  (counts are numbers; `all` = the list reads every page while searching or filtering). */
 export function listStatus(st) {
   if (st.problem) return clean(st.problem);
@@ -601,6 +649,13 @@ export function listStatus(st) {
     const checked = Number(st.checkedNames || 0);
     const ofTotal = Number(st.namesTotal || st.items || st.total || 0);
     const checking = `Checking names: ${checked} of ${ofTotal}…`;
+    if (st.query) return `${st.shown} matching “${clean(st.query)}”${scope} · ${checking}`;
+    return checking;
+  }
+  if (st.checkingApps) {
+    const checked = Number(st.checkedApps || 0);
+    const ofTotal = Number(st.appsTotal || 0);
+    const checking = `Checking apps: ${checked} of ${ofTotal}…`;
     if (st.query) return `${st.shown} matching “${clean(st.query)}”${scope} · ${checking}`;
     return checking;
   }
