@@ -1213,5 +1213,55 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
   }
 }
 
+// ── 0.4.3: R043 user-journey review fixes ──
+{
+  // 0b: unbound / unreadable descriptor adds a 4th "Entry descriptor" row so rows never all say Passed when not Verified.
+  const unboundUnchecked = {
+    status: "unchecked",
+    is_verified: false,
+    binding: null,
+    descriptor_note: "the entry's descriptor could not be read: not found on Logos Storage or a blob mirror",
+    reason: "Not bound to the entry: the entry's descriptor could not be read: not found on Logos Storage or a blob mirror",
+    leg1_lns: { status: "passed" },
+    leg2_metadata: { status: "passed" },
+    leg3_release: { status: "passed" },
+  };
+  const rowsUnchecked = legRows(unboundUnchecked);
+  check("0.4.3 #0b: unbound unchecked verdict adds 4th Entry descriptor row (not all Passed)", [
+    rowsUnchecked.length,
+    rowsUnchecked[3] && rowsUnchecked[3].label,
+    rowsUnchecked[3] && rowsUnchecked[3].state,
+    rowsUnchecked[3] && rowsUnchecked[3].failed,
+    rowsUnchecked.every((r) => r.state === "passed"),
+  ], [4, "4. Entry descriptor", "unchecked", true, false]);
+
+  const unboundMismatch = Object.assign({}, unboundUnchecked, {
+    status: "mismatch",
+    descriptor_note: "the entry's descriptor names module \"other\", not \"names_ui\"",
+  });
+  const rowsMismatch = legRows(unboundMismatch);
+  check("0.4.3 #0b: unbound mismatch verdict marks 4th Entry descriptor row failed", [
+    rowsMismatch.length,
+    rowsMismatch[3] && rowsMismatch[3].state,
+    rowsMismatch[3] && rowsMismatch[3].failed,
+  ], [4, "failed", true]);
+
+  const boundVerified = {
+    status: "verified_digest",
+    is_verified: true,
+    binding: { entry: "E1", module: "names_ui", descriptor_sha256: "hh" },
+    leg1_lns: { status: "passed" },
+    leg2_metadata: { status: "passed" },
+    leg3_release: { status: "passed" },
+  };
+  const cardMatch = unified({ address: "E1", module: "names_ui", entry: { name: "names_ui", idl: { sha256: "hh" } } });
+  const cardOther = unified({ address: "E2", module: "names_ui", entry: { name: "names_ui", idl: { sha256: "hh" } } });
+  check("0.4.3 #0b: bound verified verdict keeps 3 passed rows; mismatched card adds 4th unchecked row", [
+    legRows(boundVerified, cardMatch).length,
+    legRows(boundVerified, cardOther).length,
+    legRows(boundVerified, cardOther)[3] && legRows(boundVerified, cardOther)[3].state,
+  ], [3, 4, "unchecked"]);
+}
+
 console.log(failures ? `${failures} FAILED` : "all ok");
 process.exit(failures ? 1 : 0);

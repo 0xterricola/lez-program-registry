@@ -123,10 +123,16 @@ impl TrustRecord {
     }
 }
 
+/// Maximum number of module names a multi-app root `metadata.json` `"modules"` array may list.
+pub const MAX_METADATA_MODULES: usize = 16;
+
 /// Parsed fields of a repository's `metadata.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoMetadata {
     pub name: String,
+    /// Optional additional module names published from this repository under the same `author`
+    /// (for multi-app repositories while keeping root-only `metadata.json` reads, N6).
+    pub modules: Vec<String>,
     pub version: Option<String>,
     pub author: Option<String>,
     pub title: Option<String>,
@@ -181,14 +187,46 @@ impl RepoMetadata {
                 }
             }
         }
+        let mut modules = Vec::new();
+        if let Some(raw_mods) = o.get("modules").filter(|v| !v.is_null()) {
+            let arr = raw_mods.as_array().ok_or_else(|| {
+                Error::Invalid("metadata.json `modules` must be a list of module names".into())
+            })?;
+            if arr.len() > MAX_METADATA_MODULES {
+                return Err(Error::Invalid(format!(
+                    "metadata.json `modules` lists more than {MAX_METADATA_MODULES} entries"
+                )));
+            }
+            for item in arr {
+                let m = item.as_str().ok_or_else(|| {
+                    Error::Invalid("metadata.json `modules` entries must be strings".into())
+                })?;
+                if !is_entry_module_name(m) {
+                    return Err(Error::Invalid(format!(
+                        "metadata.json `modules` entry \"{}\" is not a valid module name",
+                        text::shown(m)
+                    )));
+                }
+                if !modules.iter().any(|existing| existing == m) {
+                    modules.push(m.to_owned());
+                }
+            }
+        }
         Ok(Self {
             name,
+            modules,
             version,
             author,
             title,
             description,
             dependencies,
         })
+    }
+
+    /// Whether this root `metadata.json` declares `module` (either as `name` or in `modules`).
+    #[must_use]
+    pub fn names_module(&self, module: &str) -> bool {
+        self.name == module || self.modules.iter().any(|m| m == module)
     }
 
     /// Parses `"author": "lns:<name>"` using LNS SPEC §2 normalisation.
@@ -482,7 +520,23 @@ pub fn entry_descriptor(entry: &lezreg_types::Entry, fetched: &crate::idl::IdlSt
     let refused = |reason: String, mismatch: bool| EntryDescriptor::Refused { reason, mismatch };
     let Some(v) = fetched.idl() else {
         let why = match fetched {
-            IdlStatus::Unavailable(u) => format!("unavailable ({u:?})"),
+            IdlStatus::Unavailable(u) => match u {
+                crate::idl::Unavailable::NoStorageNode(_) => {
+                    "could not reach a Logos Storage node or a blob mirror".into()
+                }
+                crate::idl::Unavailable::NotFound(_) => {
+                    "not found on Logos Storage or a blob mirror".into()
+                }
+                crate::idl::Unavailable::Timeout(_) => {
+                    "Logos Storage and blob mirrors timed out".into()
+                }
+                crate::idl::Unavailable::TooLarge => {
+                    "the file is larger than the allowed size limit".into()
+                }
+                crate::idl::Unavailable::BadCid(_) => {
+                    "the entry's Storage address (CID) is not valid".into()
+                }
+            },
             IdlStatus::HashMismatch { .. } => "the bytes read are not the ones the entry names".into(),
             IdlStatus::ParseError(e) => format!("not a usable JSON object ({})", text::shown(e)),
             _ => "not read".into(),
@@ -1337,7 +1391,7 @@ fn verify_unbound(input: &VerifyAppInput) -> VerificationResult {
                     };
                 }
             }
-            if meta.name != input.module {
+            if !meta.names_module(&input.module) {
                 let reason = format!(
                     "metadata.json names module \"{}\", expected \"{}\"",
                     text::shown(&meta.name),
@@ -1759,7 +1813,7 @@ pub fn check_trust_claim(input: &TrustClaimInput<'_>) -> TrustClaimCheck {
         RepoMetadataInput::Present(raw) => match RepoMetadata::parse(raw) {
             Ok(meta) => {
                 let mut ok = true;
-                if meta.name != module {
+                if !meta.names_module(module) {
                     ok = false;
                     failures.push(format!(
                         "metadata.json names module \"{}\", expected \"{}\"",
@@ -2596,5 +2650,86 @@ mod tests {
             Some("https://offlinezcash.com".into())
         );
         assert_eq!(normalize_repo_url("http://github.com/a/b"), None);
+    }
+
+    #[test]
+    fn r043_0b_unavailable_descriptor_uses_plain_words() {
+        use crate::idl::{IdlStatus, Unavailable};
+        let pure = {
+            let mut e = entry_for("names_ui", [0x51; 32]);
+            e.program = crate::app_descriptor::app_id("names_ui").unwrap();
+            e
+        };
+        let cases = [
+            Unavailable::NoStorageNode("fetch: io: Connection refused (os error 61)".into()),
+            Unavailable::NotFound("not found a minute ago; try again shortly".into()),
+            Unavailable::Timeout("1 tries".into()),
+            Unavailable::TooLarge,
+            Unavailable::BadCid("bad cid bytes".into()),
+        ];
+        for u in cases {
+            let EntryDescriptor::Refused { reason, mismatch } =
+                entry_descriptor(&pure, &IdlStatus::Unavailable(u.clone()))
+            else {
+                panic!("expected Refused for {u:?}");
+            };
+            assert!(!mismatch);
+            for forbidden in ["NoStorageNode", "NotFound", "Timeout", "TooLarge", "BadCid", "os error", "Connection refused"] {
+                assert!(
+                    !reason.contains(forbidden),
+                    "reason for {u:?} must use plain words, not `{forbidden}`: {reason}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn r043_0c_multi_module_root_metadata_verifies_both_and_refuses_others() {
+        let root_meta = r#"{"name":"names_ui","modules":["names_ui","chunktech"],"author":"lns:names","version":"0.24.3"}"#;
+        let rec = good_record();
+        let make_inp = |module: &str, file: &str, meta_json: &str| VerifyAppInput {
+            module: module.into(),
+            repo_url: Some("https://github.com/jefdiesel/logos-names".into()),
+            lns: LnsAppState::Record {
+                name: "names".into(),
+                forwarded_from: None,
+                record: rec.clone(),
+                trust: None,
+            },
+            metadata: RepoMetadataInput::Present(meta_json.into()),
+            release: ReleaseCheckInput::Files(vec![ObservedReleaseFile {
+                module: module.into(),
+                file: file.into(),
+                download_url: format!("https://github.com/jefdiesel/logos-names/releases/download/v0.2.0/{file}"),
+                sha256: [0xbb; 32],
+                evidence: ReleaseFileEvidence::DigestOnly { version: Some("0.2.0".into()) },
+            }]),
+            sibling_records: BTreeMap::new(),
+            binding: None,
+            descriptor: None,
+            author_holds_name: None,
+        };
+        // Both modules listed in root metadata.json verify under the same lns:names author.
+        let r1 = verify_app_entry(&make_inp("names_ui", "names_ui-0.2.0.lgx", root_meta));
+        assert_eq!(r1.verdict, AppVerdict::VerifiedDigest, "{}", r1.reason);
+        let r2 = verify_app_entry(&make_inp("chunktech", "chunktech-0.2.0.lgx", root_meta));
+        assert_eq!(r2.verdict, AppVerdict::VerifiedDigest, "{}", r2.reason);
+        // An unlisted module in the same repo is still refused as MetadataModuleMismatch.
+        let r_other = verify_app_entry(&make_inp("other_ui", "other_ui-0.2.0.lgx", root_meta));
+        assert_eq!((r_other.verdict, r_other.failed_check), (AppVerdict::Mismatch, Some(FailedCheck::MetadataModuleMismatch)));
+        // Wrong author is still refused even when module is in `modules`.
+        let wrong_author = r#"{"name":"names_ui","modules":["names_ui","chunktech"],"author":"lns:attacker"}"#;
+        let r_auth = verify_app_entry(&make_inp("chunktech", "chunktech-0.2.0.lgx", wrong_author));
+        assert_eq!((r_auth.verdict, r_auth.failed_check), (AppVerdict::Listed, Some(FailedCheck::MetadataAuthorMismatch)));
+        // Malformed `modules` (wildcard, non-array, empty, >16 entries) is refused as MetadataMalformed.
+        for bad in [
+            r#"{"name":"names_ui","modules":"chunktech","author":"lns:names"}"#,
+            r#"{"name":"names_ui","modules":["*"],"author":"lns:names"}"#,
+            r#"{"name":"names_ui","modules":["../evil"],"author":"lns:names"}"#,
+            r#"{"name":"names_ui","modules":["m1","m2","m3","m4","m5","m6","m7","m8","m9","m10","m11","m12","m13","m14","m15","m16","m17"],"author":"lns:names"}"#,
+        ] {
+            let r_bad = verify_app_entry(&make_inp("chunktech", "chunktech-0.2.0.lgx", bad));
+            assert_eq!((r_bad.verdict, r_bad.failed_check), (AppVerdict::Mismatch, Some(FailedCheck::MetadataMalformed)), "{bad}");
+        }
     }
 }

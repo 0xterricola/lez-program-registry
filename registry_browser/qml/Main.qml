@@ -1534,15 +1534,15 @@ Item {
                                 Text { textFormat: Text.PlainText; visible: !detail.verdict; Layout.fillWidth: true; wrapMode: Text.Wrap
                                        text: "This entry names no LNS name, so no check can pass: it shows as Listed."; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
                                 Repeater {
-                                    model: Logic.legRows(detail.verdict)
+                                    model: Logic.legRows(detail.verdict, detail.u)
                                     GridLayout {
                                         required property var modelData
                                         Layout.fillWidth: true
                                         columns: root.narrow ? 2 : 3
                                         columnSpacing: 8
                                         rowSpacing: 1
-                                        Text { textFormat: Text.PlainText; text: modelData.state === "passed" ? "✓" : modelData.state === "failed" ? (modelData.failed ? "✗" : "!") : "·"
-                                               color: modelData.state === "passed" ? root.good : modelData.state === "failed" ? root.alarm : root.dim
+                                        Text { textFormat: Text.PlainText; text: modelData.state === "passed" ? "✓" : modelData.state === "failed" ? (modelData.failed ? "✗" : "!") : modelData.state === "unchecked" ? "!" : "·"
+                                               color: modelData.state === "passed" ? root.good : modelData.state === "failed" ? root.alarm : modelData.state === "unchecked" ? root.brass : root.dim
                                                font.family: root.sans; font.pixelSize: root.px(14); font.weight: Font.Bold; Layout.alignment: Qt.AlignTop }
                                         Text { textFormat: Text.PlainText; text: modelData.label; color: root.ink; font.family: root.sans; font.pixelSize: root.px(13); Layout.alignment: Qt.AlignTop
                                                Layout.preferredWidth: root.narrow ? -1 : 190; Layout.fillWidth: root.narrow; wrapMode: Text.Wrap

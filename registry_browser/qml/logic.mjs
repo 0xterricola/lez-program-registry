@@ -531,10 +531,13 @@ const LEGS = [
   { key: "leg3_release", label: "3. Release files" },
 ];
 
-/** The three checks of a verdict, each `{label, state, text, failed}`; `failed` marks the one that decided. */
-export function legRows(v) {
+/** The checks of a verdict, each `{label, state, text, failed}`; `failed` marks the one that
+ *  decided. When the verdict could not be bound to the entry's own descriptor (or is not bound to
+ *  card `u`), adds a fourth "4. Entry descriptor" row so the rows never all read Passed when the
+ *  verdict is not Verified. */
+export function legRows(v, u) {
   if (!v) return [];
-  return LEGS.map((leg) => {
+  const rows = LEGS.map((leg) => {
     const o = v[leg.key] || {};
     const state = o.status === "passed" || o.status === "failed" || o.status === "unchecked" ? o.status : "not_checked";
     let text = state === "passed" ? "Passed" : state === "not_checked" ? "Not reached (an earlier check decided)" : "";
@@ -542,6 +545,23 @@ export function legRows(v) {
     if (state === "unchecked") text = `Could not be checked: ${clean(o.reason) || "no reason given"}`;
     return { label: leg.label, state: state, text: text, failed: v.failed_leg === leg.key };
   });
+  const allPassed = rows.every((r) => r.state === "passed");
+  const hasDescNote = !!(v.descriptor_note && String(v.descriptor_note).trim() !== "");
+  const verifiedUnbound = !!(u && (v.status === "verified" || v.status === "verified_digest") && !verdictBoundTo(v, u));
+  const unboundAllPassed = allPassed && (!v.is_verified || !v.binding || verifiedUnbound);
+  if (hasDescNote || verifiedUnbound || unboundAllPassed) {
+    const isMismatch = v.status === "mismatch";
+    const note = hasDescNote
+      ? clean(v.descriptor_note)
+      : "This result is not bound to this entry as it is now: check it again.";
+    rows.push({
+      label: "4. Entry descriptor",
+      state: isMismatch ? "failed" : "unchecked",
+      text: isMismatch ? note : `Could not be checked: ${note}`,
+      failed: true,
+    });
+  }
+  return rows;
 }
 
 /** One line on which check decided the verdict, or "" when all passed. */
