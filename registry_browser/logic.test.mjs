@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
 // Checks the browser's own logic (qml/logic.mjs, which qml/Main.qml imports) without a QML
 // engine. Run with: node registry_browser/logic.test.mjs
-import { programSectionNote, requestLines, clean, requestTitle, shortId, answer, kindOf, kindBadge, freshnessText, idlSummary, labelText, when, changeLines, jobText,
-  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, clampScrollY, unified, verdictBadge, checkText, legRows, failedLine, rowPills, detailPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, isEntryAuthor, platformLabel, descriptorRows,
+import { programSectionNote, requestLines, clean, requestTitle, shortId, answer, kindOf, kindBadge, detailKindNote, freshnessText, idlSummary, labelText, when, changeLines, jobText,
+  FILTERS, LNS_BATCH_SIZE, BG_APP_CHECK_LIMIT, nextBgStep, accountText, listOptions, mergeByAddress, pickBgAppChecks, applyVerdictByAddress, shouldRetryDetail, clampScrollY, unified, verdictBadge, checkText, legRows, failedLine, isVerdictPending, rowPills, detailPills, rowSubtitle, rankQuery, matchesQuery, shownItems, filterItems, isEntryAuthor, platformLabel, descriptorRows,
   parseRepoUrl, suggestModule, isModuleName, lnsNameText, nameStatus, addInput, addProblem, planLines, stubSummary, stubLines, claimLines,
   checkInput, fetchedLine, uploadedText, withVerdict, shownStatus, hasConfusableTitle,
   versionText, groupDigits, isZeroHex, costLine, linkUrl, metadataUrl, changeGroups, planView, planAuthorLabel, planWarningText, trustListing, moduleGuessHint, applyRepoGuess, ACCOUNT_HELP,
-  CLAIM_ISSUE_URL, INSTALL_URL, WALLET_URL, openableUrl, wantsAllPages, listStatus, emptyText,
+  CLAIM_ISSUE_URL, INSTALL_URL, WALLET_URL, openableUrl, wantsAllPages, listStatus, emptyText, filterLoadingLine,
+  SELF_MODULE, SELF_PUBLISHER, APP_VERSION, isSelfApp, selfAppNote, installButtonLabel,
+  isAppDetail, shouldFetchOnOpen, descriptorState, descriptorNote, noLnsNameNote, installMissingRepoNote,
+  codeRowText, verifiedHereText, communityRowText, idlBoxSummary, installVerifyNote, checkCardHeader,
   safeCatalogUrl, platformFiles, installTarget, installExpect, installOutcome, manageReposOutcome, openPackagesOutcome,
   appListingBadge, programAppListings } from "./qml/logic.mjs";
 
@@ -413,6 +416,7 @@ const uVestNoDesc = unified({
 });
 check("installTarget app with descriptor: null and app tag shows card without one-click", installTarget(uVestNoDesc, null, "darwin-arm64"), {
   module: "vesting_ui",
+  publisher: "",
   version: "",
   rootHash: "",
   repositoryUrl: "",
@@ -1683,6 +1687,953 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
     "vesting_ui",
     "vesting_ui",
   ]);
+}
+
+// ── 0.4.6: R048 journey review fixes (P1, P2, P4, P6, P7, P9) ──
+{
+  // P1: background check_app interleaves between LNS batches, and non-All filters show loading progress.
+  check("0.4.6 P1: nextBgStep runs queued app checks between LNS batches and pauses when busy or in flight", [
+    nextBgStep({ unifiedOk: true, userBusy: false, lnsActive: true, lnsInFlight: false, appCheckInFlight: false, appCheckQueued: 2 }),
+    nextBgStep({ unifiedOk: true, userBusy: false, lnsActive: true, lnsInFlight: false, appCheckInFlight: false, appCheckQueued: 0 }),
+    nextBgStep({ unifiedOk: true, userBusy: false, lnsActive: false, lnsInFlight: false, appCheckInFlight: false, appCheckQueued: 1 }),
+    nextBgStep({ unifiedOk: true, userBusy: false, lnsActive: false, lnsInFlight: false, appCheckInFlight: false, appCheckQueued: 0 }),
+    nextBgStep({ unifiedOk: true, userBusy: true, lnsActive: true, lnsInFlight: false, appCheckInFlight: false, appCheckQueued: 2 }),
+    nextBgStep({ unifiedOk: true, userBusy: false, lnsActive: true, lnsInFlight: true, appCheckInFlight: false, appCheckQueued: 2 }),
+    nextBgStep({ unifiedOk: true, userBusy: false, lnsActive: true, lnsInFlight: false, appCheckInFlight: true, appCheckQueued: 2 }),
+    nextBgStep({ unifiedOk: false, userBusy: false, lnsActive: true, lnsInFlight: false, appCheckInFlight: false, appCheckQueued: 2 }),
+  ], ["app_check", "lns_batch", "app_check", "idle", "idle", "idle", "idle", "idle"]);
+
+  check("0.4.6 P1: filterLoadingLine shows remaining entries on non-All filters while streaming", [
+    filterLoadingLine({ unifiedOk: true, filter: "all", lnsActive: true, lnsChecked: 8, lnsTotal: 43 }),
+    filterLoadingLine({ unifiedOk: true, filter: "installable", lnsActive: true, lnsChecked: 8, lnsTotal: 43 }),
+    filterLoadingLine({ unifiedOk: true, filter: "verified", lnsActive: true, lnsChecked: 42, lnsTotal: 43 }),
+    filterLoadingLine({ unifiedOk: true, filter: "verified", lnsActive: false, appCheckActive: true, appCheckDone: 1, appCheckTotal: 4 }),
+    filterLoadingLine({ unifiedOk: true, filter: "verified", lnsActive: false, appCheckActive: true, appCheckDone: 3, appCheckTotal: 4 }),
+    filterLoadingLine({ unifiedOk: true, filter: "installable", lnsActive: false, appCheckActive: true, appCheckDone: 1, appCheckTotal: 4 }),
+    filterLoadingLine({ unifiedOk: true, filter: "verified", loading: true, items: 25, total: 43 }),
+    filterLoadingLine({ unifiedOk: true, filter: "verified", loading: false, lnsActive: false, appCheckActive: false }),
+    filterLoadingLine({ unifiedOk: true, filter: "verified", lnsActive: true, lnsChecked: 8, lnsTotal: 43, problem: "offline" }),
+  ], [
+    "",
+    "Still loading 35 more entries…",
+    "Still loading 1 more entry…",
+    "Still checking 3 more apps…",
+    "Still checking 1 more app…",
+    "",
+    "Still loading 18 more entries…",
+    "",
+    "",
+  ]);
+
+  const appCheckBody046 = (mainQmlSrc.match(/function runNextAppCheck\(\)[\s\S]*?\n    \}/) || [""])[0];
+  check("0.4.6 P1: Main.qml lets runNextAppCheck run while lnsActive is true and renders filterLoadingLine", [
+    !/if\s*\([^)]*lnsActive/.test(appCheckBody046),
+    mainQmlSrc.includes("Logic.nextBgStep("),
+    mainQmlSrc.includes("Logic.filterLoadingLine("),
+  ], [true, true, true]);
+
+  // P4: RegistryLabel accepts preset/presetPending, raises default patience to 20000, and Main.qml passes root.label.
+  check("0.4.6 P4: RegistryLabel defaults patience to 20000, supports preset, and keeps standalone callModuleAsync", [
+    /property int patience:\s*20000/.test(labelQmlSrc),
+    /property var preset:\s*null/.test(labelQmlSrc),
+    /property bool presetPending:\s*false/.test(labelQmlSrc),
+    /if \(preset !== null && preset !== undefined\)/.test(labelQmlSrc),
+    /bridge\.callModuleAsync\("program_registry", "program_label"/.test(labelQmlSrc),
+  ], [true, true, true, true, true]);
+  const labelMountSrc = (mainQmlSrc.match(/RegistryLabel\s*\{[\s\S]*?\}/) || [""])[0];
+  check("0.4.6 P4: Main.qml passes root.label preset to RegistryLabel without duplicate program_label call", [
+    /preset:\s*root\.label/.test(labelMountSrc),
+    /presetPending:\s*root\.labelBusy/.test(labelMountSrc),
+    /bridge:\s*null/.test(labelMountSrc),
+  ], [true, true, true]);
+
+  // P6: Self-listing shows "You're using this app (v0.4.6)" and "Check for updates in App Manager"; APP_VERSION matches metadata.json.
+  const browserMeta = JSON.parse(readFileSync(new URL("metadata.json", import.meta.url), "utf8"));
+  check("0.4.6 P6: APP_VERSION equals registry_browser/metadata.json version", [
+    APP_VERSION,
+    SELF_MODULE,
+  ], [browserMeta.version, browserMeta.name]);
+
+  const selfEntry = unified({
+    address: "SELF1", seq: 42, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, module: "registry_browser", title: "Program Registry",
+    version: "0.4.6", lns_name: "nameswallet",
+    entry: { name: "registry_browser", version: "0.4.6", program: P, tags: ["app", "registry", "lns"], idl: { sha256: "hself" } },
+    descriptor: { module: "registry_browser", title: "Program Registry", lns_name: "nameswallet", catalog: "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json", release: { version: "0.4.6", files: [] } },
+  });
+  const otherEntry = unified({
+    address: "OTH1", seq: 30, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, module: "chunktech", title: "ChunkTech",
+    version: "0.5.1", lns_name: "nameswallet",
+    entry: { name: "chunktech", version: "0.5.1", program: P, tags: ["app", "lns"], idl: { sha256: "hoth" } },
+    descriptor: { module: "chunktech", title: "ChunkTech", lns_name: "nameswallet", catalog: "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json", release: { version: "0.5.1", files: [] } },
+  });
+  const selfVerified = { status: "verified_digest", is_verified: true, binding: { entry: "SELF1", module: "registry_browser", descriptor_sha256: "hself" } };
+  const otherVerified = { status: "verified_digest", is_verified: true, binding: { entry: "OTH1", module: "chunktech", descriptor_sha256: "hoth" } };
+  const tSelf = installTarget(selfEntry, selfVerified, "darwin-arm64");
+  const tOther = installTarget(otherEntry, otherVerified, "darwin-arm64");
+  check("0.4.6 P6: selfAppNote and installButtonLabel recognize only registry_browser", [
+    isSelfApp(tSelf),
+    isSelfApp(tOther),
+    isSelfApp(null),
+    selfAppNote(tSelf),
+    selfAppNote(tOther),
+    installButtonLabel(tSelf, false),
+    installButtonLabel(tSelf, true),
+    installButtonLabel(tOther, false),
+    installButtonLabel(tOther, true),
+    mainQmlSrc.includes("Logic.selfAppNote(detail.install)"),
+    mainQmlSrc.includes("Logic.installButtonLabel(detail.install, root.installBusy)"),
+  ], [
+    true, false, false,
+    `You're using this app (v${APP_VERSION})`, "",
+    "Check for updates in App Manager", "Opening App Manager…",
+    "Install in App Manager", "Opening App Manager…",
+    true, true,
+  ]);
+
+  // P7: Search tie-break: verified first, then Basecamp catalog, then newest seq.
+  const mkTie = (o) => unified({
+    address: "TIE_" + o.module, seq: o.seq, kind: o.kind || { third_party: { publisher: Q } },
+    is_pure_app: !o.has_program, has_program: !!o.has_program,
+    module: o.module, title: o.title || o.module, version: "1.0.0",
+    lns_name: o.lns_name || "", is_verified: !!o.verified,
+    entry: { name: o.module, program: P, tags: o.tags || ["app", "lns"] },
+    descriptor: o.noDesc ? null : { module: o.module, title: o.title || o.module, catalog: o.catalog || "" },
+  });
+  const catUrl = "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json";
+  const tieItems = [
+    mkTie({ module: "unver_nocat", seq: 50, verified: false, catalog: "" }),
+    mkTie({ module: "unver_cat_old", seq: 20, verified: false, catalog: catUrl }),
+    mkTie({ module: "unver_cat_new", seq: 45, verified: false, catalog: catUrl }),
+    mkTie({ module: "ver_nocat", seq: 5, verified: true, catalog: "" }),
+    mkTie({ module: "ver_cat_old", seq: 10, verified: true, catalog: catUrl }),
+    mkTie({ module: "ver_cat_new", seq: 30, verified: true, catalog: catUrl }),
+  ];
+  check("0.4.6 P7: search tie-break ranks verified first, then Basecamp catalog, then newest seq",
+    shownItems(tieItems, "lns", true).map((u) => u.module),
+    ["ver_cat_new", "ver_cat_old", "ver_nocat", "unver_cat_new", "unver_cat_old", "unver_nocat"]);
+
+  const lnsLive = [
+    mkTie({ module: "registry_browser", title: "Program Registry", seq: 42, has_program: true, verified: true, catalog: catUrl, tags: ["app", "registry", "lns"] }),
+    mkTie({ module: "logos_pioneers", title: "Logos Pioneers", seq: 41, has_program: true, verified: false, catalog: "", tags: ["app", "lns"] }),
+    mkTie({ module: "chunktech", title: "ChunkTech", seq: 30, has_program: true, verified: true, catalog: catUrl, tags: ["app", "lns"] }),
+    mkTie({ module: "names_ui", title: "Names Wallet", seq: 29, has_program: true, verified: true, catalog: catUrl, tags: ["app", "wallet", "lns"] }),
+    mkTie({ module: "lns-nft", title: "lns-nft", seq: 3, kind: "deployer", has_program: true, tags: [], noDesc: true }),
+    mkTie({ module: "lns-registry", title: "lns-registry", seq: 2, kind: "deployer", has_program: true, tags: [], noDesc: true }),
+  ];
+  check("0.4.6 P7: 'lns' ranks verified catalog apps including Names Wallet ahead of unverified Logos Pioneers",
+    shownItems(lnsLive, "lns", true).map((u) => u.module),
+    ["lns-nft", "lns-registry", "registry_browser", "chunktech", "names_ui", "logos_pioneers"]);
+
+  // P9: Verified third-party detail header names LNS publisher (not a key); unverified keeps caveat; row pills stay grouped.
+  const boundDigest = { status: "verified_digest", is_verified: true, binding: { entry: "SELF1", module: "registry_browser", descriptor_sha256: "hself" } };
+  const boundFull = { status: "verified", is_verified: true, binding: { entry: "SELF1", module: "registry_browser", descriptor_sha256: "hself" } };
+  const unboundDigest = { status: "verified_digest", is_verified: true, binding: { entry: "SELF1", module: "registry_browser", descriptor_sha256: "WRONG" } };
+  const listedVerdict = { status: "listed", is_verified: false };
+  const depEntry = unified({ address: "DEP1", seq: 0, kind: "deployer", has_program: true, module: "lez_program_registry", entry: { name: "lez_program_registry", program: P } });
+  const digestNote = detailKindNote(selfEntry, boundDigest);
+  const fullNote = detailKindNote(selfEntry, boundFull);
+  check("0.4.6 P9: detailKindNote names LNS publisher when verified and keeps third-party warning otherwise", [
+    digestNote,
+    fullNote,
+    digestNote.includes("lns:nameswallet") && !digestNote.includes(Q),
+    detailKindNote(selfEntry, listedVerdict),
+    detailKindNote(selfEntry, unboundDigest),
+    detailKindNote(selfEntry, null),
+    detailKindNote(depEntry, null),
+  ], [
+    "Listed by lns:nameswallet. Its LNS name, repository and release agree.",
+    "Listed by lns:nameswallet. Its LNS name, repository and release agree.",
+    true,
+    "Written by someone else about this program. The chain proves who wrote it, not that it is right.",
+    "Written by someone else about this program. The chain proves who wrote it, not that it is right.",
+    "Written by someone else about this program. The chain proves who wrote it, not that it is right.",
+    "Written by the program's own header key: only who can deploy or upgrade the program could write it.",
+  ]);
+  check("0.4.6 P9: Main.qml uses detailKindNote and groups row pills in their own Flow under title+version", [
+    mainQmlSrc.includes("Logic.detailKindNote(detail.u, detail.verdict)"),
+    /Row\s*\{\s*id:\s*rowHead[\s\S]*?Flow\s*\{\s*id:\s*rowPillsFlow/.test(mainQmlSrc),
+  ], [true, true]);
+
+  // P2: Distinct module display_name in repo/module/metadata.json.
+  const moduleMeta = JSON.parse(readFileSync(new URL("../module/metadata.json", import.meta.url), "utf8"));
+  check("0.4.6 P2: program_registry module display_name is 'Program Registry Core' (distinct from app)", [
+    moduleMeta.display_name,
+    moduleMeta.display_name !== browserMeta.display_name,
+    moduleMeta.version,
+    browserMeta.dependencies[0].version,
+  ], ["Program Registry Core", true, "0.5.7", ">=0.5.5"]);
+}
+
+// ── 0.4.6: R049 follow-ups (verified self-listing, single loading line) ──
+{
+  const browserMeta = JSON.parse(readFileSync(new URL("metadata.json", import.meta.url), "utf8"));
+  check("0.4.6 R049 #1: SELF_PUBLISHER matches registry_browser/metadata.json author", [
+    SELF_PUBLISHER,
+    `lns:${SELF_PUBLISHER}`,
+    lnsNameText(browserMeta.author),
+  ], ["nameswallet", browserMeta.author, SELF_PUBLISHER]);
+
+  const mkSelfCand = (addr, sha, lns, extra) => unified(Object.assign({
+    address: addr, seq: 42, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, module: "registry_browser", title: "Program Registry",
+    version: "0.4.6", lns_name: lns,
+    entry: { name: "registry_browser", version: "0.4.6", program: P, author_label: lns ? `lns:${lns}` : "", tags: ["app", "registry"], idl: { sha256: sha } },
+    descriptor: { module: "registry_browser", title: "Program Registry", lns_name: lns, catalog: "https://example.com/logos-repo.json", release: { version: "0.4.6", files: [] } },
+  }, extra || {}));
+  const mkBound = (addr, sha, status) => ({ status: status || "verified_digest", is_verified: true, binding: { entry: addr, module: "registry_browser", descriptor_sha256: sha } });
+
+  // 1. Unverified (no verdict, listed, and unbound verified verdict).
+  const uUnver = mkSelfCand("S_UNVER", "hu1", "nameswallet");
+  const tUnverNull = installTarget(uUnver, null, "darwin-arm64");
+  const tUnverListed = installTarget(uUnver, { status: "listed", is_verified: false }, "darwin-arm64");
+  const tUnverUnbound = installTarget(uUnver, mkBound("S_UNVER", "WRONG_SHA"), "darwin-arm64");
+  check("0.4.6 R049 #1: unverified registry_browser listing gets ordinary install wording", [
+    tUnverNull.verified, tUnverNull.publisher, isSelfApp(tUnverNull), selfAppNote(tUnverNull), installButtonLabel(tUnverNull, false),
+    isSelfApp(tUnverListed), installButtonLabel(tUnverListed, false),
+    tUnverUnbound.verified, isSelfApp(tUnverUnbound), installButtonLabel(tUnverUnbound, false),
+  ], [
+    false, "", false, "", "Install in App Manager",
+    false, "Install in App Manager",
+    false, false, "Install in App Manager",
+  ]);
+
+  // 2. Mismatch.
+  const tMismatch = installTarget(uUnver, { status: "mismatch", is_verified: false }, "darwin-arm64");
+  const tSynthMismatch = { module: SELF_MODULE, publisher: SELF_PUBLISHER, verified: true, mismatch: true };
+  check("0.4.6 R049 #1: mismatch registry_browser listing gets ordinary install wording", [
+    tMismatch.verified, tMismatch.mismatch, tMismatch.publisher, isSelfApp(tMismatch), selfAppNote(tMismatch), installButtonLabel(tMismatch, false),
+    isSelfApp(tSynthMismatch),
+  ], [
+    false, true, "", false, "", "Install in App Manager",
+    false,
+  ]);
+
+  // 3. Verified against another LNS publisher.
+  const uOtherPub = mkSelfCand("S_OTHER", "ho1", "otherdev");
+  const tOtherPub = installTarget(uOtherPub, mkBound("S_OTHER", "ho1", "verified"), "darwin-arm64");
+  check("0.4.6 R049 #1: registry_browser verified against another publisher gets ordinary install wording", [
+    tOtherPub.verified, tOtherPub.mismatch, tOtherPub.publisher, isSelfApp(tOtherPub), selfAppNote(tOtherPub), installButtonLabel(tOtherPub, false),
+  ], [
+    true, false, "otherdev", false, "", "Install in App Manager",
+  ]);
+
+  // 4. Verified with missing publisher (no lnsName, no descriptor.lns_name, no lns: author_label).
+  const uNoPub = mkSelfCand("S_NOPUB", "hn1", "");
+  const tNoPub = installTarget(uNoPub, mkBound("S_NOPUB", "hn1", "verified"), "darwin-arm64");
+  check("0.4.6 R049 #1: verified registry_browser with missing publisher gets ordinary install wording", [
+    tNoPub.verified, tNoPub.mismatch, tNoPub.publisher, isSelfApp(tNoPub), selfAppNote(tNoPub), installButtonLabel(tNoPub, false),
+  ], [
+    true, false, "", false, "", "Install in App Manager",
+  ]);
+
+  // 5. The real one (bound verified or verified_digest from nameswallet, including author_label fallback).
+  const uReal = mkSelfCand("S_REAL", "hr1", "nameswallet");
+  const tRealDigest = installTarget(uReal, mkBound("S_REAL", "hr1", "verified_digest"), "darwin-arm64");
+  const tRealFull = installTarget(uReal, mkBound("S_REAL", "hr1", "verified"), "darwin-arm64");
+  const uLabelOnly = mkSelfCand("S_LABEL", "hl1", "", {
+    entry: { name: "registry_browser", version: "0.4.6", program: P, author_label: "lns:nameswallet", tags: ["app"], idl: { sha256: "hl1" } },
+    descriptor: { module: "registry_browser", title: "Program Registry", catalog: "https://example.com/logos-repo.json", release: { version: "0.4.6", files: [] } },
+  });
+  const tLabelOnly = installTarget(uLabelOnly, mkBound("S_LABEL", "hl1", "verified"), "darwin-arm64");
+  check("0.4.6 R049 #1: real verified registry_browser from nameswallet gets self wording", [
+    tRealDigest.verified, tRealDigest.mismatch, tRealDigest.publisher, isSelfApp(tRealDigest), selfAppNote(tRealDigest), installButtonLabel(tRealDigest, false), installButtonLabel(tRealDigest, true),
+    isSelfApp(tRealFull),
+    tLabelOnly.publisher, isSelfApp(tLabelOnly),
+  ], [
+    true, false, "nameswallet", true, `You're using this app (v${APP_VERSION})`, "Check for updates in App Manager", "Opening App Manager…",
+    true,
+    "nameswallet", true,
+  ]);
+
+  // #2: One loading line, not two — non-All filters keep the pill loading line and omit the duplicate list-card count; All keeps listStatus as before.
+  check("0.4.6 R049 #2: listStatus omits loading count under non-All filters while filterLoadingLine shows, and keeps it on All", [
+    // On All: unchanged.
+    listStatus(st({ filter: "all", items: 43, total: 43, checkingNames: true, checkedNames: 24, namesTotal: 43 })),
+    listStatus(st({ filter: "all", items: 43, total: 43, query: "wallet", shown: 2, checkingNames: true, checkedNames: 24, namesTotal: 43 })),
+    listStatus(st({ filter: "all", items: 43, total: 43, checkingApps: true, checkedApps: 2, appsTotal: 5 })),
+    // On non-All while names are still loading (filterLoadingLine shows "Still loading 19 more entries…"):
+    filterLoadingLine({ unifiedOk: true, filter: "installable", lnsActive: true, lnsChecked: 24, lnsTotal: 43 }),
+    listStatus(st({ filter: "installable", shown: 5, items: 43, total: 43, lnsActive: true, checkingNames: true, checkedNames: 24, namesTotal: 43 })),
+    listStatus(st({ filter: "verified", shown: 1, items: 43, total: 43, query: "names", lnsActive: true, checkingNames: true, checkedNames: 24, namesTotal: 43 })),
+    // Interleaved check_app while lnsActive is still true under Installable (filterLoadingLine still showing):
+    listStatus(st({ filter: "installable", shown: 5, items: 43, total: 43, lnsActive: true, checkingNames: false, checkingApps: true, checkedApps: 1, appsTotal: 4 })),
+    // On Verified while check_app runs after LNS finishes (filterLoadingLine shows "Still checking 3 more apps…"):
+    filterLoadingLine({ unifiedOk: true, filter: "verified", lnsActive: false, appCheckActive: true, appCheckDone: 1, appCheckTotal: 4 }),
+    listStatus(st({ filter: "verified", shown: 1, items: 43, total: 43, lnsActive: false, checkingApps: true, checkedApps: 1, appsTotal: 4 })),
+    // On Installable after LNS finishes while check_app runs (filterLoadingLine is "" so listStatus shows Checking apps):
+    filterLoadingLine({ unifiedOk: true, filter: "installable", lnsActive: false, appCheckActive: true, appCheckDone: 1, appCheckTotal: 4 }),
+    listStatus(st({ filter: "installable", shown: 5, items: 43, total: 43, lnsActive: false, checkingApps: true, checkedApps: 1, appsTotal: 4 })),
+    // Once settled on a non-All filter, "(the whole registry)" returns:
+    listStatus(st({ filter: "installable", shown: 12, items: 43, total: 43, lnsActive: false, checkingNames: false, checkingApps: false })),
+  ], [
+    "Checking names: 24 of 43…",
+    "2 matching “wallet” (the whole registry) · Checking names: 24 of 43…",
+    "Checking apps: 2 of 5…",
+    "Still loading 19 more entries…",
+    "5 shown",
+    "1 matching “names”",
+    "5 shown",
+    "Still checking 3 more apps…",
+    "1 shown",
+    "",
+    "Checking apps: 1 of 4…",
+    "12 shown (the whole registry)",
+  ]);
+
+  check("0.4.6 R049 #2: Main.qml passes lnsActive in listStatus state",
+    /readonly property var st:\s*\(\{[\s\S]*?lnsActive:\s*root\.lnsActive[\s\S]*?\}\)/.test(mainQmlSrc), true);
+}
+
+// ── 0.4.6: R050 (cold-open detail pane states: not read yet, read with/without descriptor, fetch failed, no LNS name) ──
+{
+  // Cold initial entry #42 (Program Registry) right after list_unified(fetch_descriptors: false, check_lns: false).
+  const coldProgReg = unified({
+    address: "E42", seq: 42, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, program_status: "fresh",
+    module: "registry_browser", title: "registry_browser", version: "0.4.5",
+    lns_name: "nameswallet",
+    entry: { name: "registry_browser", version: "0.4.5", program: P, author_label: "lns:nameswallet", tags: ["app", "registry", "lns"], idl: { sha256: "h42" }, source: { repo: "https://github.com/jefdiesel/lez-program-registry" } },
+    descriptor: null,
+    verdict: null,
+  });
+
+  // 1. Not read yet (cold first list, while fast pages load, while lnsActive runs, and while single-entry check_app is in flight).
+  const tCold = installTarget(coldProgReg, null, "darwin-arm64");
+  const stInFlight = { loading: false, lnsActive: true, lnsFailed: false, fetchInFlight: true, fetchFailed: false, verdict: null, unifiedOk: true };
+  const stWaitingBatch = { loading: false, lnsActive: true, lnsFailed: false, fetchInFlight: false, fetchFailed: false, verdict: null, unifiedOk: true };
+  const stStillLoadingPages = { loading: true, lnsActive: false, lnsFailed: false, fetchInFlight: false, fetchFailed: false, verdict: null, unifiedOk: true };
+  check("0.4.6 R050: not read yet shows reading descriptor and hides premature no-LNS / no-repo copy", [
+    coldProgReg.descriptorChecked,
+    isAppDetail(coldProgReg),
+    descriptorState(coldProgReg, stInFlight),
+    descriptorState(coldProgReg, stWaitingBatch),
+    descriptorState(coldProgReg, stStillLoadingPages),
+    descriptorNote(coldProgReg, true, stInFlight),
+    installMissingRepoNote(tCold, descriptorState(coldProgReg, stInFlight), "darwin-arm64"),
+    noLnsNameNote(coldProgReg, null, descriptorState(coldProgReg, stInFlight), true),
+    noLnsNameNote(coldProgReg, null, descriptorState(coldProgReg, stWaitingBatch), false),
+  ], [
+    false,
+    true,
+    "loading",
+    "loading",
+    "loading",
+    "Reading this listing's descriptor from Logos Storage…",
+    "Reading this listing's descriptor from Logos Storage…",
+    "",
+    "",
+  ]);
+
+  // 2. Read with a descriptor (both with Basecamp catalog via check_app/withVerdict and without Basecamp catalog).
+  const progRegDesc = {
+    module: "registry_browser", title: "Program Registry", lns_name: "nameswallet",
+    repo: "https://github.com/jefdiesel/lez-program-registry",
+    catalog: "https://logos-names.wrapit.workers.dev/basecamp/logos-repo.json",
+    release: { version: "0.4.6", files: [] },
+  };
+  const progRegAfterCheck = withVerdict(coldProgReg, {
+    status: "verified_digest", is_verified: true, checked_at: 1000,
+    binding: { entry: "E42", module: "registry_browser", descriptor_sha256: "h42" },
+    descriptor: progRegDesc,
+  });
+  const tAfterCheck = installTarget(progRegAfterCheck, progRegAfterCheck.verdict, "darwin-arm64");
+  const descNoCatalog = unified({
+    address: "E41", seq: 41, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, module: "logos_pioneers", title: "Logos Pioneers",
+    version: "0.5.6", lns_name: "nameswallet",
+    entry: { name: "logos_pioneers", version: "0.5.6", program: P, author_label: "lns:nameswallet", tags: ["app"], idl: { sha256: "h41" } },
+    descriptor: { module: "logos_pioneers", title: "Logos Pioneers", release: { version: "0.5.6", files: [] } },
+  });
+  const tNoCat = installTarget(descNoCatalog, null, "darwin-arm64");
+  const descOtherPlat = unified({
+    address: "E40", seq: 40, is_pure_app: true, module: "linux_only", title: "Linux Only",
+    entry: { name: "linux_only", tags: ["app"] },
+    descriptor: { module: "linux_only", title: "Linux Only", release: { version: "1.0.0", files: [{ file: "linux_only-linux-amd64.lgx", module: "linux_only" }] } },
+  });
+  const tOtherPlat = installTarget(descOtherPlat, null, "darwin-arm64");
+  const stSettled = { loading: false, lnsActive: false, lnsFailed: false, fetchInFlight: false, fetchFailed: false, unifiedOk: true };
+  check("0.4.6 R050: read with a descriptor adopts check_app descriptor and reports ready / real no-repo", [
+    progRegAfterCheck.descriptorChecked,
+    progRegAfterCheck.title,
+    progRegAfterCheck.version,
+    progRegAfterCheck.isInstallable,
+    progRegAfterCheck.isVerified,
+    descriptorState(progRegAfterCheck, stInFlight),
+    descriptorNote(progRegAfterCheck, true, stSettled),
+    installMissingRepoNote(tAfterCheck, "ready", "darwin-arm64"),
+    descriptorState(descNoCatalog, stSettled),
+    descriptorNote(descNoCatalog, true, stSettled),
+    installMissingRepoNote(tNoCat, "ready", "darwin-arm64"),
+    installMissingRepoNote(tOtherPlat, "ready", "darwin-arm64"),
+  ], [
+    true,
+    "Program Registry",
+    "0.4.6",
+    true,
+    true,
+    "ready",
+    "",
+    "",
+    "ready",
+    "",
+    "This listing names no Basecamp repository.",
+    "This listing names no Basecamp repository, and has no release package for macOS (Apple chip).",
+  ]);
+
+  // 3. Read without a descriptor (batch processed this entry with descriptor: null while later batches still run, or check_app bound to ProgramIdl without descriptor_note).
+  const coldA = unified({ address: "EA", seq: 20, is_pure_app: true, module: "app_a", lns_name: "alice", entry: { name: "app_a", tags: ["app"], idl: { sha256: "ha" } }, descriptor: null, verdict: null });
+  const coldB = unified({ address: "EB", seq: 10, is_pure_app: true, module: "app_b", lns_name: "bob", entry: { name: "app_b", tags: ["app"], idl: { sha256: "hb" } }, descriptor: null, verdict: null });
+  const batch1A = unified({ address: "EA", seq: 20, is_pure_app: true, module: "app_a", lns_name: "alice", entry: { name: "app_a", tags: ["app"], idl: { sha256: "ha" } }, descriptor: null, verdict: null }, { descriptorChecked: true });
+  const mergedBatch1 = mergeByAddress([coldA, coldB], [batch1A]);
+  const progIdlChecked = withVerdict(coldA, { status: "listed", is_verified: false, checked_at: 2000, binding: { entry: "EA", module: "app_a", descriptor_sha256: "ha" } });
+  const tNone = installTarget(mergedBatch1.items[0], null, "darwin-arm64");
+  check("0.4.6 R050: read without a descriptor settles to 'none' while unprocessed items stay 'loading'", [
+    mergedBatch1.changed,
+    mergedBatch1.items[0].descriptorChecked,
+    mergedBatch1.items[1].descriptorChecked,
+    descriptorState(mergedBatch1.items[0], stWaitingBatch),
+    descriptorState(mergedBatch1.items[1], stWaitingBatch),
+    descriptorNote(mergedBatch1.items[0], true, stWaitingBatch),
+    installMissingRepoNote(tNone, "none", "darwin-arm64"),
+    descriptorState(progIdlChecked, stWaitingBatch),
+    descriptorNote(progIdlChecked, true, stWaitingBatch),
+  ], [
+    true,
+    true,
+    false,
+    "none",
+    "loading",
+    "This listing has no app descriptor (title, release files, platforms): these are the entry's own fields.",
+    "This listing names no Basecamp repository.",
+    "none",
+    "This listing has no app descriptor (title, release files, platforms): these are the entry's own fields.",
+  ]);
+
+  // 4. Fetch failed (check_app descriptor_note, list_unified descriptor_rejected, check_app RPC error, and batch error; already-loaded descriptor stays ready).
+  const checkNoteFail = withVerdict(coldProgReg, {
+    status: "unchecked", is_verified: false, checked_at: 3000,
+    descriptor_note: "the entry's descriptor could not be read: not found on Logos Storage or a blob mirror",
+  });
+  const rejectedRow = unified({
+    address: "ER", seq: 30, is_pure_app: true, module: "bad_mod", lns_name: "bad",
+    entry: { name: "bad_mod", tags: ["app"], idl: { sha256: "hr" } },
+    descriptor: null, descriptor_rejected: "the descriptor names module \"other\", not the entry's \"bad_mod\"",
+  });
+  const stRpcFailed = { loading: false, lnsActive: true, lnsFailed: false, fetchInFlight: false, fetchFailed: true, unifiedOk: true };
+  const stBatchFailed = { loading: false, lnsActive: false, lnsFailed: true, fetchInFlight: false, fetchFailed: false, unifiedOk: true };
+  // Subsequent batch without descriptor preserves descriptorNote; subsequent batch WITH descriptor clears it.
+  const keepNoteBatch = mergeByAddress([checkNoteFail], [unified({ address: "E42", seq: 42, module: "registry_browser", entry: coldProgReg.entry, descriptor: null }, { descriptorChecked: true })]);
+  const recoveredBatch = mergeByAddress([checkNoteFail], [unified({ address: "E42", seq: 42, module: "registry_browser", entry: coldProgReg.entry, descriptor: progRegDesc }, { descriptorChecked: true })]);
+  check("0.4.6 R050: fetch failed distinguishes unreadable/rejected descriptor from no-repository", [
+    descriptorState(checkNoteFail, stSettled),
+    descriptorNote(checkNoteFail, true, stSettled),
+    installMissingRepoNote(installTarget(checkNoteFail, checkNoteFail.verdict, "darwin-arm64"), "failed", "darwin-arm64"),
+    descriptorState(rejectedRow, stSettled),
+    descriptorNote(rejectedRow, true, stSettled),
+    descriptorState(coldProgReg, stRpcFailed),
+    descriptorState(coldProgReg, stBatchFailed),
+    // Already-loaded descriptor stays ready even if a later re-check RPC fails.
+    descriptorState(progRegAfterCheck, stRpcFailed),
+    keepNoteBatch.items[0].descriptorNote !== "",
+    descriptorState(keepNoteBatch.items[0], stSettled),
+    recoveredBatch.items[0].descriptorNote,
+    descriptorState(recoveredBatch.items[0], stSettled),
+  ], [
+    "failed",
+    "Its descriptor (title, release files, platforms) could not be read from Logos Storage here: these are the entry's own fields.",
+    "Its descriptor could not be read from Logos Storage, so its Basecamp repository could not be checked.",
+    "failed",
+    "Its descriptor was ignored (the descriptor names module \"other\", not the entry's \"bad_mod\"): these are the entry's own fields.",
+    "failed",
+    "failed",
+    "ready",
+    true,
+    "failed",
+    "",
+    "ready",
+  ]);
+
+  // 5. Entry with no LNS name (only shows "This entry names no LNS name..." when it truly has none, no verdict, and isn't still reading).
+  const noNameCold = unified({
+    address: "EN1", seq: 15, is_pure_app: true, module: "unnamed_app", lns_name: "",
+    entry: { name: "unnamed_app", author_label: "", tags: ["app"], idl: { sha256: "hn1" } },
+    descriptor: null, verdict: null,
+  });
+  const noNameReadWithDesc = unified({
+    address: "EN2", seq: 14, is_pure_app: true, module: "unnamed_app2", lns_name: "",
+    entry: { name: "unnamed_app2", author_label: "", tags: ["app"], idl: { sha256: "hn2" } },
+    descriptor: { module: "unnamed_app2", title: "Unnamed App" }, verdict: null,
+  });
+  const noNameReadWithoutDesc = unified({
+    address: "EN3", seq: 13, is_pure_app: true, module: "unnamed_app3", lns_name: "",
+    entry: { name: "unnamed_app3", author_label: "", tags: ["app"], idl: { sha256: "hn3" } },
+    descriptor: null, verdict: null,
+  }, { descriptorChecked: true });
+  const labelOnlyLns = unified({
+    address: "EL1", seq: 12, is_pure_app: true, module: "labeled_app", lns_name: "",
+    entry: { name: "labeled_app", author_label: "lns:alice", tags: ["app"] },
+    descriptor: null, verdict: null,
+  });
+  const bareProgram = unified({
+    address: "EP1", seq: 2, has_program: true, is_pure_app: false, module: "lns-registry", lns_name: "",
+    entry: { name: "lns-registry", author_label: "", tags: ["lns"] },
+    descriptor: null, verdict: null,
+  });
+  check("0.4.6 R050: noLnsNameNote shows only when entry truly has no LNS name and is not reading", [
+    // Entry WITH LNS name (lnsName or author_label lns:): never shows the no-name note.
+    noLnsNameNote(coldProgReg, null, "loading", true),
+    noLnsNameNote(coldProgReg, null, "none", false),
+    noLnsNameNote(coldProgReg, null, "failed", false),
+    noLnsNameNote(labelOnlyLns, null, "none", false),
+    // Entry with NO LNS name while descriptor is still loading or fetch in flight: suppressed.
+    noLnsNameNote(noNameCold, null, "loading", false),
+    noLnsNameNote(noNameCold, null, "none", true),
+    // Entry with NO LNS name once settled without a verdict: shown.
+    noLnsNameNote(noNameReadWithDesc, null, "ready", false),
+    noLnsNameNote(noNameReadWithoutDesc, null, "none", false),
+    noLnsNameNote(noNameReadWithoutDesc, null, "failed", false),
+    // Once a verdict exists (e.g. failed_check: no_lns_name), failedLine/legRows explain it so no extra note.
+    noLnsNameNote(noNameReadWithDesc, { status: "listed", failed_check: "no_lns_name" }, "ready", false),
+  ], [
+    "", "", "", "",
+    "", "",
+    "This entry names no LNS name, so no check can pass: it shows as Listed.",
+    "This entry names no LNS name, so no check can pass: it shows as Listed.",
+    "This entry names no LNS name, so no check can pass: it shows as Listed.",
+    "",
+  ]);
+
+  // 6. Single-entry fetch on open (shouldFetchOnOpen).
+  check("0.4.6 R050: shouldFetchOnOpen fetches LNS entries and unread app entries, skips checked no-name apps and bare programs", [
+    shouldFetchOnOpen(coldProgReg, { unifiedOk: true }),
+    shouldFetchOnOpen(progRegAfterCheck, { unifiedOk: true }),
+    shouldFetchOnOpen(noNameCold, { unifiedOk: true }),
+    shouldFetchOnOpen(noNameReadWithDesc, { unifiedOk: true }),
+    shouldFetchOnOpen(noNameReadWithoutDesc, { unifiedOk: true }),
+    shouldFetchOnOpen(bareProgram, { unifiedOk: true }),
+    shouldFetchOnOpen(coldProgReg, { unifiedOk: false }),
+    shouldFetchOnOpen(unified({ address: "OL", seq: 1, link: { program: P, name: "old" } }), { unifiedOk: true }),
+  ], [true, true, true, false, false, false, false, false]);
+
+  // 7. Main.qml wiring check.
+  const openBody = (mainQmlSrc.match(/function open\(u\)[\s\S]*?\n    \}/) || [""])[0];
+  const checkNowBody = (mainQmlSrc.match(/function checkNow\(refresh\)[\s\S]*?\n    \}/) || [""])[0];
+  const lnsBatchBody2 = (mainQmlSrc.match(/function runNextLnsBatch\(\)[\s\S]*?\n    \}/) || [""])[0];
+  check("0.4.6 R050: Main.qml wires pure descriptor/LNS helpers, tracks batchChecked/failures, and keeps openGen & userBusy", [
+    /Logic\.shouldFetchOnOpen\(/.test(openBody),
+    /gen !== root\.openGen/.test(checkNowBody) && /detail:\s*true,\s*openGen:\s*gen/.test(checkNowBody),
+    /descriptorChecked:\s*batchFetched/.test(lnsBatchBody2) && /lnsFailed\s*=\s*true/.test(lnsBatchBody2),
+    mainQmlSrc.includes("Logic.descriptorState("),
+    mainQmlSrc.includes("Logic.descriptorNote("),
+    mainQmlSrc.includes("Logic.noLnsNameNote("),
+    mainQmlSrc.includes("Logic.installMissingRepoNote("),
+    mainQmlSrc.includes("Logic.isAppDetail("),
+  ], [true, true, true, true, true, true, true, true]);
+}
+
+// ── 0.4.6: R051 (never show a final negative answer while an async detail or list value is still loading or failed) ──
+{
+  const hdrUpgrade = { header: { immutable: false, image_id: "0506eb887d8a4c2b9999deadbeef" } };
+  const hdrImm = { header: { immutable: true, image_id: "abcdef0123456789000011112222" } };
+  const longErr = "network error: " + "x".repeat(160);
+  check("0.4.6 R051: codeRowText shows ellipsis while loading, deployed/no-program only when ready, and short reason on failure", [
+    codeRowText(null, "loading", ""),
+    codeRowText(hdrUpgrade, "loading", ""),
+    codeRowText(null, "idle", ""),
+    codeRowText(hdrUpgrade, "ready", ""),
+    codeRowText(hdrImm, "ready", ""),
+    codeRowText({ header: null }, "ready", ""),
+    codeRowText(null, "ready", ""),
+    codeRowText(null, "failed", "sequencer timed out\nnext"),
+    codeRowText(null, "failed", ""),
+    codeRowText(null, "failed", longErr).length <= "couldn't read it: ".length + 120,
+  ], [
+    "…",
+    "…",
+    "",
+    "upgradeable by its header key, image 0506eb887d8a4c2b…",
+    "immutable, image abcdef0123456789…",
+    "no program deployed",
+    "no program deployed",
+    "couldn't read it: sequencer timed out⏎next",
+    "couldn't read it",
+    true,
+  ]);
+
+  check("0.4.6 R051: verifiedHereText shows ellipsis while loading, yes/no when ready, and short reason on failure", [
+    verifiedHereText(null, "loading", "", P),
+    verifiedHereText(null, "idle", "", P),
+    verifiedHereText({ verified: true }, "ready", "", P),
+    verifiedHereText({ verified: false }, "ready", "", P),
+    verifiedHereText(null, "failed", "timed out", P),
+    verifiedHereText(null, "failed", "", P),
+  ], [
+    "…",
+    "",
+    "yes: this machine rebuilt the running code from its source",
+    "no (run `lezreg verify 6YWH…VayN --mark`)",
+    "couldn't check it: timed out",
+    "couldn't check it",
+  ]);
+
+  check("0.4.6 R051: communityRowText shows ellipsis while loading, count/none when ready, and short reason on failure", [
+    communityRowText([], "loading", ""),
+    communityRowText([], "idle", ""),
+    communityRowText([], "ready", ""),
+    communityRowText([{ address: "C1" }], "ready", ""),
+    communityRowText([{ address: "C1" }, { address: "C2" }], "ready", ""),
+    communityRowText([], "failed", "rpc unreachable"),
+    communityRowText([], "failed", ""),
+  ], [
+    "…",
+    "",
+    "none",
+    "1 community entry for this program",
+    "2 community entries for this program",
+    "couldn't read it: rpc unreachable",
+    "couldn't read it",
+  ]);
+
+  check("0.4.6 R051: idlBoxSummary shows fetching while loading, IDL summary when ready, and plain failure without inventing an IDL", [
+    idlBoxSummary(null, "loading", ""),
+    idlBoxSummary(null, "idle", ""),
+    idlBoxSummary(null, "failed", "the program has no deployer entry"),
+    idlBoxSummary(null, "failed", ""),
+    idlBoxSummary({ status: "ok", format: "lez-idl", calls: [{ name: "ping" }] }, "ready", ""),
+    idlBoxSummary({ status: "unavailable", reason: "not on Storage" }, "ready", ""),
+  ], [
+    { ok: false, text: "Fetching the IDL from Logos Storage…", instructions: [] },
+    { ok: false, text: "", instructions: [] },
+    { ok: false, text: "Couldn't read the IDL: the program has no deployer entry", instructions: [] },
+    { ok: false, text: "Couldn't read the IDL", instructions: [] },
+    { ok: true, text: "IDL (lez-idl): 1 instruction (checked against the chain's sha256)", instructions: ["ping"] },
+    { ok: false, text: "IDL unavailable: not on Storage. The entry still shows; its interface can't be read right now.", instructions: [] },
+  ]);
+
+  const appCold = unified({
+    address: "E51", seq: 51, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, module: "chunktech", title: "ChunkTech",
+    lns_name: "nameswallet",
+    entry: { name: "chunktech", program: P, author_label: "lns:nameswallet", tags: ["app"], idl: { sha256: "h51" } },
+    descriptor: null, verdict: null,
+  });
+  const appTrust = unified({
+    address: "E52", seq: 52, is_pure_app: true, module: "trust_app", title: "Trust App",
+    lns_name: "trustapp", claims_in_trust: true,
+    entry: { name: "trust_app", tags: ["app", "in-trust"], idl: { sha256: "h52" } },
+    descriptor: { module: "trust_app", title: "Trust App" }, verdict: null,
+  });
+  const appVerified = withVerdict(appCold, {
+    status: "verified_digest", is_verified: true, checked_at: 5000,
+    binding: { entry: "E51", module: "chunktech", descriptor_sha256: "h51" },
+  });
+  const appMismatch = withVerdict(appCold, {
+    status: "mismatch", is_verified: false, checked_at: 5000,
+  });
+  const appLnsListed = Object.assign({}, appCold, {
+    verdict: { status: "listed", is_verified: false, failed_check: "lns_not_published" },
+  });
+  const appLnsUnchecked = Object.assign({}, appCold, {
+    verdict: { status: "unchecked", is_verified: false },
+  });
+  check("0.4.6 R051: installVerifyNote shows checking while check_app runs, failure reason on error, and Not verified only when settled", [
+    installVerifyNote(installTarget(appCold, null, "darwin-arm64"), appCold, "loading", ""),
+    installVerifyNote(installTarget(appCold, null, "darwin-arm64"), appCold, "failed", "timeout."),
+    installVerifyNote(installTarget(appLnsUnchecked, appLnsUnchecked.verdict, "darwin-arm64"), appLnsUnchecked, "failed", "offline"),
+    installVerifyNote(installTarget(appLnsListed, appLnsListed.verdict, "darwin-arm64"), appLnsListed, "failed", "offline"),
+    installVerifyNote(installTarget(appCold, null, "darwin-arm64"), appCold, "ready", ""),
+    installVerifyNote(installTarget(appTrust, null, "darwin-arm64"), appTrust, "idle", ""),
+    installVerifyNote(installTarget(appVerified, appVerified.verdict, "darwin-arm64"), appVerified, "ready", ""),
+    installVerifyNote(installTarget(appMismatch, appMismatch.verdict, "darwin-arm64"), appMismatch, "loading", ""),
+  ], [
+    { text: "Checking its LNS name and release…", tone: "dim", bold: false },
+    { text: "Couldn't check its LNS name and release: timeout. Check the repository before installing.", tone: "warn", bold: false },
+    { text: "Couldn't check its LNS name and release: offline. Check the repository before installing.", tone: "warn", bold: false },
+    { text: "Not verified by an LNS name yet. Check the repository before installing.", tone: "dim", bold: false },
+    { text: "Not verified by an LNS name yet. Check the repository before installing.", tone: "dim", bold: false },
+    { text: "Not verified by its developer yet (listed in trust). Check the repository before installing.", tone: "warn", bold: false },
+    { text: "", tone: "dim", bold: false },
+    { text: "Install disabled: the LNS name, repository and release files disagree.", tone: "bad", bold: true },
+  ]);
+
+  check("0.4.6 R051: checkCardHeader shows Checking while initial check runs, Check failed on error, and keeps full verdict during re-check", [
+    checkCardHeader(appCold, null, null, "loading", ""),
+    checkCardHeader(appLnsUnchecked, appLnsUnchecked.verdict, null, "loading", ""),
+    checkCardHeader(appVerified, appVerified.verdict, null, "loading", ""),
+    checkCardHeader(appCold, null, null, "failed", "network timeout"),
+    checkCardHeader(appVerified, appVerified.verdict, null, "failed", "network timeout"),
+    checkCardHeader(appVerified, appVerified.verdict, appVerified.verdict, "ready", ""),
+    checkCardHeader(appVerified, appVerified.verdict, null, "idle", ""),
+    checkCardHeader(appCold, null, null, "idle", ""),
+  ], [
+    { text: "Checking…", tone: "dim", source: "", note: "Checking its LNS name, repository and release files…" },
+    { text: "Checking…", tone: "dim", source: "", note: "Checking its LNS name, repository and release files…" },
+    { text: "Verified (digest)", tone: "good", source: "checking…", note: "LNS name, repository and the release's SHA-256 agree; the full package is checked when installed." },
+    { text: "Check failed", tone: "warn", source: "", note: "Couldn't run the checks: network timeout" },
+    { text: "Verified (digest)", tone: "good", source: "from the list (re-check failed)", note: "LNS name, repository and the release's SHA-256 agree; the full package is checked when installed." },
+    { text: "Verified (digest)", tone: "good", source: "checked just now", note: "LNS name, repository and the release's SHA-256 agree; the full package is checked when installed." },
+    { text: "Verified (digest)", tone: "good", source: "from the list", note: "LNS name, repository and the release's SHA-256 agree; the full package is checked when installed." },
+    { text: "Listed", tone: "dim", source: "", note: "Listed in the registry; not verified by its developer's LNS name yet." },
+  ]);
+
+  check("0.4.6 R051: emptyText suppresses premature Nothing matches / No entry is verified yet while background loading runs", [
+    emptyText(st({ filter: "installable", lnsActive: true })),
+    emptyText(st({ filter: "installable", lnsActive: false })),
+    emptyText(st({ filter: "verified", lnsActive: true })),
+    emptyText(st({ filter: "verified", checkingApps: true })),
+    emptyText(st({ filter: "verified", lnsActive: false, checkingApps: false })),
+    emptyText(st({ query: "Program", lnsActive: true })),
+    emptyText(st({ query: "Program", lnsActive: false })),
+    emptyText(st({ filter: "mine", lnsActive: true })),
+  ], [
+    "",
+    "Nothing matches.",
+    "",
+    "",
+    "No entry is verified yet: a verified app's LNS name, repository and release files all agree.",
+    "",
+    "Nothing matches.",
+    "None of the entries is written by this account.",
+  ]);
+
+  const openBody51 = (mainQmlSrc.match(/function open\(u\)[\s\S]*?\n    \}/) || [""])[0];
+  const backBody51 = (mainQmlSrc.match(/function back\(\)[^\n]*/) || [""])[0];
+  const resetBody51 = (mainQmlSrc.match(/function resetDetailState\(\)[\s\S]*?\n    \}/) || [""])[0];
+  const checkNowBody51 = (mainQmlSrc.match(/function checkNow\(refresh\)[\s\S]*?\n    \}/) || [""])[0];
+  check("0.4.6 R051: Main.qml tracks loading/ready/failed for all 5 async detail calls, resets on open/back, and wires every helper", [
+    ["resolvedState", "labelState", "communityState", "idlState", "claimState"].every((p) => mainQmlSrc.includes(`property string ${p}: "idle"`)),
+    ["resolvedState", "labelState", "communityState", "idlState", "claimState"].every((p) => resetBody51.includes(`${p} = "idle"`)),
+    openBody51.includes("resetDetailState()") && backBody51.includes("resetDetailState()"),
+    ["resolvedState = \"loading\"", "labelState = \"loading\"", "communityState = \"loading\"", "idlState = \"loading\""].every((s) => openBody51.includes(s)),
+    ["resolvedState = \"failed\"", "labelState = \"failed\"", "communityState = \"failed\"", "idlState = \"failed\""].every((s) => openBody51.includes(s)),
+    checkNowBody51.includes('claimState = "loading"') && checkNowBody51.includes('claimState = "ready"') && checkNowBody51.includes('claimState = "failed"'),
+    !openBody51.includes('idl = { status: "unavailable:'),
+    mainQmlSrc.includes("Logic.codeRowText(root.resolved, root.resolvedState, root.resolvedError)"),
+    mainQmlSrc.includes("Logic.verifiedHereText(root.label, root.labelState, root.labelError,"),
+    mainQmlSrc.includes("Logic.communityRowText(root.community, root.communityState, root.communityError)"),
+    mainQmlSrc.includes("Logic.idlBoxSummary(root.idl, root.idlState, root.idlError)"),
+    mainQmlSrc.includes("Logic.installVerifyNote(detail.install, detail.u, root.claimState, root.claimError,"),
+    mainQmlSrc.includes("Logic.checkCardHeader(detail.u, detail.verdict, root.claim, root.claimState, root.claimError,"),
+    !mainQmlSrc.includes('? "no program deployed"') && !mainQmlSrc.includes(': "no program deployed"'),
+  ], [true, true, true, true, true, true, true, true, true, true, true, true, true, true]);
+}
+
+// ── 0.4.6: R052 (verdict pills show "Checking…" while pending and never stick once idle) ──
+{
+  const namesUiCold = unified({
+    address: "E29", seq: 29, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, program_status: "fresh",
+    module: "names_ui", title: "Names Wallet", version: "0.24.3", lns_name: "nameswallet",
+    entry: { name: "names_ui", version: "0.24.3", program: P, author: Q, author_label: "lns:nameswallet", tags: ["app"], idl: { sha256: "h29" } },
+    descriptor: null, verdict: null,
+  });
+  const namesUiCachedDesc = unified({
+    address: "E29", seq: 29, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, program_status: "fresh",
+    module: "names_ui", title: "Names Wallet", version: "0.24.3", lns_name: "nameswallet",
+    entry: { name: "names_ui", version: "0.24.3", program: P, author: Q, author_label: "lns:nameswallet", tags: ["app"], idl: { sha256: "h29" } },
+    descriptor: { module: "names_ui", title: "Names Wallet", lns_name: "nameswallet", catalog: "https://example.com/repo.json" }, verdict: null,
+  });
+  const namesUiQueued = unified({
+    address: "E29", seq: 29, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, program_status: "fresh",
+    module: "names_ui", title: "Names Wallet", version: "0.24.3", lns_name: "nameswallet",
+    entry: { name: "names_ui", version: "0.24.3", program: P, author: Q, author_label: "lns:nameswallet", tags: ["app"], idl: { sha256: "h29" } },
+    descriptor: { module: "names_ui", title: "Names Wallet", lns_name: "nameswallet", catalog: "https://example.com/repo.json" },
+    verdict: { status: "unchecked", is_verified: false, checked_at: 0 },
+  }, { descriptorChecked: true, lnsChecked: true });
+  const namesUiVerified = withVerdict(namesUiQueued, {
+    status: "verified_digest", is_verified: true, checked_at: 1700000001000,
+    binding: { entry: "E29", module: "names_ui", descriptor_sha256: "h29" },
+  });
+  const namesUiMismatch = withVerdict(namesUiQueued, {
+    status: "mismatch", is_verified: false, checked_at: 0,
+  });
+  const namesUiBatchCheckedNull = unified({
+    address: "E29B", seq: 28, is_pure_app: true, module: "batch_null", title: "Batch Null",
+    entry: { name: "batch_null", tags: ["app"] }, verdict: null,
+  }, { descriptorChecked: true, lnsChecked: true });
+  const pioneersBatchListed = unified({
+    address: "E41", seq: 41, kind: { third_party: { publisher: Q } },
+    has_program: true, is_pure_app: false, program_status: "fresh",
+    module: "logos_pioneers", title: "Logos Pioneers", lns_name: "nameswallet",
+    entry: { name: "logos_pioneers", program: P, author: Q, author_label: "lns:nameswallet", tags: ["app"] },
+    verdict: { status: "listed", is_verified: false, failed_check: "lns_not_published", checked_at: 0 },
+  }, { descriptorChecked: true, lnsChecked: true });
+  const trustCold = unified({
+    address: "E10", seq: 10, is_pure_app: true, module: "bosphorus_ui", title: "Bosphorus",
+    lns_name: "bosphorus", claims_in_trust: true,
+    entry: { name: "bosphorus_ui", tags: ["app", "in-trust"] }, verdict: null,
+  });
+  const trustUnqueued = unified({
+    address: "E10", seq: 10, is_pure_app: true, module: "bosphorus_ui", title: "Bosphorus",
+    lns_name: "bosphorus", claims_in_trust: true,
+    entry: { name: "bosphorus_ui", tags: ["app", "in-trust"] },
+    verdict: { status: "unchecked", is_verified: false, checked_at: 0 },
+  }, { descriptorChecked: true, lnsChecked: true });
+  const trustHeld = unified({
+    address: "E10", seq: 10, is_pure_app: true, module: "bosphorus_ui", title: "Bosphorus",
+    lns_name: "bosphorus", claims_in_trust: true, is_in_trust: true,
+    entry: { name: "bosphorus_ui", tags: ["app", "in-trust"] },
+    verdict: { status: "held_in_trust", is_verified: false, checked_at: 0 },
+  }, { descriptorChecked: true, lnsChecked: true });
+  const bareProg = unified({
+    address: "E2", seq: 2, kind: "deployer", has_program: true, is_pure_app: false, program_status: "fresh",
+    module: "lns-registry", title: "lns-registry",
+    entry: { name: "lns-registry", program: P, tags: ["lns"] }, verdict: null,
+  });
+  const legacyRow = unified({ address: "EL", seq: 1, link: { program: P, name: "old" } });
+
+  const idleSt = { unifiedOk: true, loading: false, lnsActive: false, appCheckQueue: [], appCheckCurrent: "", detailCheckAddr: "" };
+  const lnsSt = Object.assign({}, idleSt, { lnsActive: true });
+  const loadingSt = Object.assign({}, idleSt, { loading: true });
+  const queuedSt = Object.assign({}, idleSt, { lnsActive: true, appCheckQueue: ["E29"] });
+  const currentSt = Object.assign({}, idleSt, { appCheckCurrent: "E29" });
+  const detailSt = Object.assign({}, idleSt, { detailCheckAddr: "E29" });
+
+  check("0.4.6 R052: isVerdictPending detects queued, active, open-detail, and pre-batch entries, and skips bare programs and settled verdicts", [
+    isVerdictPending(namesUiCold, lnsSt),
+    isVerdictPending(namesUiCachedDesc, lnsSt),
+    isVerdictPending(namesUiCold, loadingSt),
+    isVerdictPending(namesUiQueued, queuedSt),
+    isVerdictPending(namesUiQueued, currentSt),
+    isVerdictPending(namesUiQueued, detailSt),
+    isVerdictPending(namesUiQueued, lnsSt),
+    isVerdictPending(namesUiBatchCheckedNull, lnsSt),
+    isVerdictPending(pioneersBatchListed, lnsSt),
+    isVerdictPending(bareProg, lnsSt),
+    isVerdictPending(legacyRow, lnsSt),
+    isVerdictPending(namesUiVerified, queuedSt),
+    isVerdictPending(namesUiVerified, detailSt),
+    isVerdictPending(namesUiMismatch, queuedSt),
+    isVerdictPending(trustHeld, lnsSt),
+    isVerdictPending(namesUiCold, null),
+  ], [
+    true, true, true, true, true, true,
+    false, false, false, false, false,
+    false, false, false, false, false,
+  ]);
+
+  check("0.4.6 R052: rowPills shows dim Checking… while pending and keeps Deployer/Community, code status, Listed in trust, and settled verdicts", [
+    rowPills(namesUiCold, lnsSt),
+    rowPills(namesUiQueued, queuedSt),
+    rowPills(namesUiQueued, currentSt),
+    rowPills(namesUiVerified, idleSt),
+    rowPills(namesUiQueued, lnsSt),
+    rowPills(trustCold, lnsSt),
+    rowPills(trustUnqueued, lnsSt),
+    rowPills(trustHeld, lnsSt),
+    rowPills(bareProg, lnsSt),
+  ], [
+    [{ text: "Checking…", tone: "dim" }, { text: "Community", tone: "warn" }, { text: "Fresh", tone: "good" }],
+    [{ text: "Checking…", tone: "dim" }, { text: "Community", tone: "warn" }, { text: "Fresh", tone: "good" }],
+    [{ text: "Checking…", tone: "dim" }, { text: "Community", tone: "warn" }, { text: "Fresh", tone: "good" }],
+    [{ text: "Verified (digest)", tone: "good" }, { text: "Community", tone: "warn" }, { text: "Fresh", tone: "good" }],
+    [{ text: "Listed (unchecked)", tone: "dim" }, { text: "Community", tone: "warn" }, { text: "Fresh", tone: "good" }],
+    [{ text: "Checking…", tone: "dim" }],
+    [{ text: "Listed in trust", tone: "warn" }],
+    [{ text: "Held in trust", tone: "warn" }],
+    [{ text: "Deployer", tone: "good" }, { text: "Fresh", tone: "good" }],
+  ]);
+
+  check("0.4.6 R052: appListingBadge shows dim Checking… before LNS batch and while queued/checking, and real verdict when settled", [
+    appListingBadge(namesUiCold, lnsSt),
+    appListingBadge(namesUiCachedDesc, lnsSt),
+    appListingBadge(namesUiQueued, queuedSt),
+    appListingBadge(namesUiQueued, currentSt),
+    appListingBadge(namesUiVerified, idleSt),
+    appListingBadge(pioneersBatchListed, lnsSt),
+    appListingBadge(trustCold, lnsSt),
+    appListingBadge(trustUnqueued, lnsSt),
+    appListingBadge(trustHeld, lnsSt),
+  ], [
+    { text: "Checking…", tone: "dim" },
+    { text: "Checking…", tone: "dim" },
+    { text: "Checking…", tone: "dim" },
+    { text: "Checking…", tone: "dim" },
+    { text: "Verified (digest)", tone: "good" },
+    { text: "Listed", tone: "dim" },
+    { text: "Checking…", tone: "dim" },
+    { text: "Listed in trust", tone: "warn" },
+    { text: "Held in trust", tone: "warn" },
+  ]);
+
+  const staleResolved = { deployer: { address: "E2" }, freshness: { status: "stale" } };
+  check("0.4.6 R052: detailPills, checkCardHeader, and installVerifyNote stay consistent with rowPills when an open entry is pending in the background", [
+    detailPills(namesUiQueued, staleResolved, queuedSt).map((p) => p.text),
+    detailPills(namesUiCold, null, lnsSt).map((p) => p.text),
+    checkCardHeader(namesUiCold, null, null, "idle", "", lnsSt),
+    checkCardHeader(namesUiQueued, namesUiQueued.verdict, null, "idle", "", queuedSt),
+    checkCardHeader(namesUiQueued, namesUiQueued.verdict, null, "idle", "", currentSt),
+    checkCardHeader(namesUiCold, null, null, "failed", "offline", lnsSt).text,
+    installVerifyNote(installTarget(namesUiQueued, namesUiQueued.verdict, "darwin-arm64"), namesUiQueued, "idle", "", queuedSt),
+    checkCardHeader(namesUiVerified, namesUiVerified.verdict, null, "idle", "", queuedSt).text,
+  ], [
+    ["Checking…", "Community", "Listing: Fresh", "Deployer: Stale"],
+    ["Checking…", "Community", "Fresh"],
+    { text: "Checking…", tone: "dim", source: "", note: "Checking its LNS name, repository and release files…" },
+    { text: "Checking…", tone: "dim", source: "", note: "Checking its LNS name, repository and release files…" },
+    { text: "Checking…", tone: "dim", source: "", note: "Checking its LNS name, repository and release files…" },
+    "Check failed",
+    { text: "Checking its LNS name and release…", tone: "dim", bold: false },
+    "Verified (digest)",
+  ]);
+
+  const allCandidates = [namesUiCold, namesUiCachedDesc, namesUiQueued, namesUiVerified, namesUiBatchCheckedNull, pioneersBatchListed, trustCold, trustUnqueued, trustHeld, bareProg];
+  check("0.4.6 R052: Checking… never sticks once LNS and app checks are idle", [
+    allCandidates.some((u) => isVerdictPending(u, idleSt)),
+    allCandidates.some((u) => rowPills(u, idleSt).some((p) => p.text === "Checking…")),
+    allCandidates.some((u) => detailPills(u, null, idleSt).some((p) => p.text === "Checking…")),
+    allCandidates.some((u) => appListingBadge(u, idleSt).text === "Checking…"),
+    allCandidates.some((u) => checkCardHeader(u, u.verdict, null, "idle", "", idleSt).text === "Checking…"),
+    appListingBadge(namesUiQueued, idleSt).text,
+    rowPills(namesUiQueued, idleSt)[0].text,
+    appListingBadge(trustCold, idleSt).text,
+  ], [
+    false, false, false, false, false,
+    "Listed (unchecked)",
+    "Listed (unchecked)",
+    "Listed in trust",
+  ]);
+
+  const mergedLns = mergeByAddress([namesUiCachedDesc, trustCold], [
+    unified({
+      address: "E29", seq: 29, kind: { third_party: { publisher: Q } },
+      has_program: true, is_pure_app: false, program_status: "fresh",
+      module: "names_ui", title: "Names Wallet", version: "0.24.3", lns_name: "nameswallet",
+      entry: namesUiCachedDesc.entry, descriptor: namesUiCachedDesc.descriptor, verdict: null,
+    }, { descriptorChecked: true, lnsChecked: true }),
+  ]);
+  check("0.4.6 R052: mergeByAddress tracks lnsChecked from completed batches even when descriptor was cached", [
+    namesUiCachedDesc.descriptorChecked,
+    namesUiCachedDesc.lnsChecked,
+    mergedLns.changed,
+    mergedLns.byAddress.E29.lnsChecked,
+    mergedLns.byAddress.E10.lnsChecked,
+    isVerdictPending(mergedLns.byAddress.E29, lnsSt),
+    isVerdictPending(mergedLns.byAddress.E10, lnsSt),
+  ], [
+    true, false, true, true, false, false, true,
+  ]);
+
+  const resetLnsBody52 = (mainQmlSrc.match(/function resetLnsQueue\(\)[\s\S]*?\n    \}/) || [""])[0];
+  const lnsBatchBody52 = (mainQmlSrc.match(/function runNextLnsBatch\(\)[\s\S]*?\n    \}/) || [""])[0];
+  const appCheckBody52 = (mainQmlSrc.match(/function runNextAppCheck\(\)[\s\S]*?\n    \}/) || [""])[0];
+  check("0.4.6 R052: Main.qml tracks appCheckCurrent, exposes reactive pendingState, and wires every verdict pill", [
+    mainQmlSrc.includes('property string appCheckCurrent: ""'),
+    resetLnsBody52.includes('appCheckCurrent = ""'),
+    appCheckBody52.includes("appCheckCurrent = addr") && (appCheckBody52.match(/appCheckCurrent\s*=\s*""/g) || []).length >= 2,
+    /lnsChecked:\s*batchFetched/.test(lnsBatchBody52),
+    lnsBatchBody52.indexOf("appCheckQueue = appCheckQueue.concat(addChecks)") < lnsBatchBody52.indexOf("replaceItemsKeepingScroll(merged.items)"),
+    /readonly property var pendingState:\s*\(\{[\s\S]*?lnsActive:\s*root\.lnsActive[\s\S]*?appCheckQueue:\s*root\.appCheckQueue[\s\S]*?appCheckCurrent:\s*root\.appCheckCurrent[\s\S]*?\}\)/.test(mainQmlSrc),
+    mainQmlSrc.includes("Logic.rowPills(modelData, root.pendingState)"),
+    mainQmlSrc.includes("Logic.detailPills(detail.u, root.resolved, root.pendingState)"),
+    mainQmlSrc.includes("Logic.appListingBadge(modelData, root.pendingState)"),
+    mainQmlSrc.includes("Logic.checkCardHeader(detail.u, detail.verdict, root.claim, root.claimState, root.claimError, root.pendingState)"),
+    mainQmlSrc.includes("Logic.installVerifyNote(detail.install, detail.u, root.claimState, root.claimError, root.pendingState)"),
+  ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
 
 console.log(failures ? `${failures} FAILED` : "all ok");

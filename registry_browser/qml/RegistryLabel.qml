@@ -30,9 +30,13 @@ Item {
     property color verifiedColor: "#3fb950"
     property color warnColor: "#d29922"
     // How long to wait for the module (ms).
-    property int patience: 8000
+    property int patience: 20000
     // The Logos bridge: Basecamp's `logos` by default. A host may hand in another.
     property var bridge: typeof logos !== "undefined" ? logos : null
+    // Optional ready `program_label` answer supplied by the host; skips this component's own call.
+    property var preset: null
+    // Set true while the host is fetching `preset` itself, so this component waits without a duplicate call.
+    property bool presetPending: false
 
     // The module's answer (`program_label`'s value), null until it arrives or if it can't.
     property var info: null
@@ -64,12 +68,25 @@ Item {
     }
 
     function refresh() {
-        info = null
         error = ""
         if (programId === "") {
+            info = null
             state_ = "idle"
             return
         }
+        if (preset !== null && preset !== undefined) {
+            var changed = info !== preset || state_ !== "ok"
+            info = preset
+            state_ = "ok"
+            if (changed) resolved(preset)
+            return
+        }
+        if (presetPending) {
+            info = null
+            state_ = "asking"
+            return
+        }
+        info = null
         if (!bridge || !bridge.callModuleAsync) {
             state_ = "unavailable"
             return
@@ -77,7 +94,7 @@ Item {
         state_ = "asking"
         var asked = programId
         bridge.callModuleAsync("program_registry", "program_label", [asked], function (reply) {
-            if (asked !== label.programId)
+            if (asked !== label.programId || (label.preset !== null && label.preset !== undefined) || label.presetPending)
                 return
             var r = reply
             for (var depth = 0; depth < 2 && typeof r === "string"; depth++) {
@@ -100,6 +117,8 @@ Item {
 
     onProgramIdChanged: refresh()
     onBridgeChanged: refresh()
+    onPresetChanged: refresh()
+    onPresetPendingChanged: refresh()
     Component.onCompleted: refresh()
 
     Row {

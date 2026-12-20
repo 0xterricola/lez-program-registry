@@ -49,6 +49,30 @@ export function kindBadge(kind) {
   return { text: "Unverified", proven: false, note: "This record is not where the registry would put it." };
 }
 
+/** The entry's LNS publisher name (plain lowercase, without `lns:`), or "". */
+function entryPublisher(u) {
+  if (!u) return "";
+  const rawLabel = u.entry && typeof u.entry.author_label === "string" && /^lns:/i.test(u.entry.author_label.trim()) ? u.entry.author_label : "";
+  return lnsNameText(u.lnsName || (u.descriptor && u.descriptor.lns_name) || rawLabel);
+}
+
+/** The detail header's explanation of who wrote an entry. Third-party entries keep the
+ *  "Written by someone else…" caveat unless their bound app check is Verified (digest or full),
+ *  in which case it names the LNS publisher (not a key) and notes that name, repo and release agree. */
+export function detailKindNote(u, verdict) {
+  if (!u) return "";
+  if (u.kind === "community") {
+    const status = shownStatus(verdict, u);
+    if (status === "verified" || status === "verified_digest") {
+      const pub = entryPublisher(u);
+      return pub
+        ? `Listed by lns:${pub}. Its LNS name, repository and release agree.`
+        : "Listed by its LNS publisher. Its LNS name, repository and release agree.";
+    }
+  }
+  return kindBadge(u.kind).note;
+}
+
 /** On a page that isn't the deployer entry, the status and IDL shown come from the program's
  * deployer entry (`resolve_program`, `get_idl` answer for the program): say so. */
 export function programSectionNote(kind) {
@@ -299,6 +323,16 @@ export const LNS_BATCH_SIZE = 8;
 /** Maximum background `check_app` calls per list load (keeps within module and GitHub limits). */
 export const BG_APP_CHECK_LIMIT = 6;
 
+/** Decides which background task runs next: queued `check_app` calls run between LNS batches
+ *  so the Verified pill populates as soon as the first batches discover LNS-published apps,
+ *  while keeping only one background call in flight and pausing whenever the user is busy. */
+export function nextBgStep(st) {
+  if (!st || !st.unifiedOk || st.userBusy || st.lnsInFlight || st.appCheckInFlight) return "idle";
+  if (Number(st.appCheckQueued || 0) > 0) return "app_check";
+  if (st.lnsActive) return "lns_batch";
+  return "idle";
+}
+
 /** The options for `list_unified`: `{ok, options}` or `{ok: false, error}`.
  *  Initial and search pages use `check_lns: false, fetch_descriptors: false` so chain rows
  *  (plus any cached descriptors/verdicts) render at once; background batches pass
@@ -374,9 +408,19 @@ export function mergeByAddress(existing, incoming) {
     const mergedDesc = inc.descriptor || old.descriptor || null;
     const mergedVerdict = keepOldVerdict ? old.verdict : (inc.verdict || old.verdict || null);
     const mergedTitle = (inc.title && inc.title !== inc.module) ? inc.title : (old.title || inc.title || "");
+    const incHasNote = !!(inc.descriptorNote && String(inc.descriptorNote).trim() !== "");
+    const mergedDescNote = mergedDesc ? ""
+      : keepOldVerdict ? (old.descriptorNote || "")
+      : incHasNote ? inc.descriptorNote
+      : incTime > 0 ? ""
+      : (old.descriptorNote || "");
     const updated = Object.assign({}, old, {
       lnsName: inc.lnsName || old.lnsName,
       descriptor: mergedDesc,
+      descriptorRejected: mergedDesc ? "" : (inc.descriptorRejected || old.descriptorRejected || ""),
+      descriptorNote: mergedDescNote,
+      descriptorChecked: !!(mergedDesc || old.descriptorChecked || inc.descriptorChecked),
+      lnsChecked: !!(old.lnsChecked || inc.lnsChecked || mergedVerdict),
       title: mergedTitle,
       version: inc.version || old.version,
       repo: inc.repo || old.repo,
@@ -453,7 +497,7 @@ export function clampScrollY(savedY, contentHeight, viewportHeight) {
 }
 
 /** A listed item in one shape, whichever call it came from. */
-export function unified(item) {
+export function unified(item, opts) {
   const it = item || {};
   const e = it.entry || null;
   const link = it.link || null;
@@ -461,6 +505,8 @@ export function unified(item) {
   const program = e ? e.program : link ? link.program : "";
   const name = e ? e.name : link ? link.name : "";
   const desc = it.descriptor || null;
+  const descRejected = it.descriptor_rejected ? String(it.descriptor_rejected) : "";
+  const descNote = !desc && it.verdict && it.verdict.descriptor_note ? clean(it.verdict.descriptor_note) : "";
   const kind = kindOf(it);
   return {
     address: String(it.address || ""),
@@ -486,6 +532,10 @@ export function unified(item) {
     isDelisted: !!it.is_delisted,
     frozen: !!(e && e.frozen),
     descriptor: desc,
+    descriptorRejected: descRejected,
+    descriptorNote: descNote,
+    descriptorChecked: !!(desc || descRejected || it.verdict || (opts && opts.descriptorChecked)),
+    lnsChecked: !!(it.verdict || (opts && opts.lnsChecked)),
     verdict: it.verdict || null,
     alternatives: list(it.alternatives),
     // Who wrote this entry, and how many other cards use the same module name: a look-alike
@@ -621,18 +671,55 @@ export function shownStatus(v, u) {
   return s;
 }
 
+/** Whether entry `u` already has a settled full verdict (bound verified, mismatch, held_in_trust,
+ *  or a timed `check_app` result). */
+function hasSettledVerdict(u) {
+  if (!u || !u.verdict) return false;
+  const v = u.verdict;
+  return !!(u.isVerified
+    || v.status === "mismatch"
+    || v.status === "held_in_trust"
+    || Number(v.checked_at) > 0);
+}
+
+/** Whether entry `u`'s verdict pill is still pending a background or open-entry check:
+ *  - its address is queued (`appCheckQueue`) or currently being checked (`appCheckCurrent` / `detailCheckAddr`), or
+ *  - it is an app entry with no verdict yet while initial loading or LNS batches run (`lnsActive`)
+ *    and its LNS batch has not reached it yet (`!u.lnsChecked`).
+ *  Returns false for bare programs, settled verdicts, or once LNS and app checks are idle. */
+export function isVerdictPending(u, st) {
+  if (!u || !st || u.legacy || !isAppDetail(u)) return false;
+  if (hasSettledVerdict(u)) return false;
+  const addr = String(u.address || "");
+  if (addr) {
+    if (st.appCheckCurrent && String(st.appCheckCurrent) === addr) return true;
+    if (st.detailCheckAddr && String(st.detailCheckAddr) === addr) return true;
+    const q = list(st.appCheckQueue);
+    for (let i = 0; i < q.length; i++) {
+      if (String(q[i] || "") === addr) return true;
+    }
+  }
+  if ((st.lnsActive || (st.loading && st.unifiedOk !== false)) && !u.verdict && !u.lnsChecked) return true;
+  return false;
+}
+
 /** The pills a row shows: the verdict for an app, Deployer/Community and code status for a program. */
-export function rowPills(u) {
+export function rowPills(u, st) {
   const out = [];
-  const isApp = u.isPureApp || !!u.verdict;
+  const pending = isVerdictPending(u, st);
+  const isApp = u.isPureApp || !!u.verdict || pending;
   if (isApp) {
-    let status = u.verdict ? u.verdict.status : u.isInTrust ? "held_in_trust" : "listed";
-    // A verified verdict that is not bound to this entry never shows as verified here.
-    if ((status === "verified" || status === "verified_digest") && !u.isVerified) status = "unchecked";
-    const b = verdictBadge(status);
-    // Listed by the apps directory for its developer: say so, not a bare "Listed".
-    if (u.claimsInTrust && (status === "listed" || status === "unchecked")) out.push({ text: "Listed in trust", tone: "warn" });
-    else out.push({ text: b.text, tone: b.tone });
+    if (pending) {
+      out.push({ text: "Checking…", tone: "dim" });
+    } else {
+      let status = u.verdict ? u.verdict.status : u.isInTrust ? "held_in_trust" : "listed";
+      // A verified verdict that is not bound to this entry never shows as verified here.
+      if ((status === "verified" || status === "verified_digest") && !u.isVerified) status = "unchecked";
+      const b = verdictBadge(status);
+      // Listed by the apps directory for its developer: say so, not a bare "Listed".
+      if (u.claimsInTrust && (status === "listed" || status === "unchecked")) out.push({ text: "Listed in trust", tone: "warn" });
+      else out.push({ text: b.text, tone: b.tone });
+    }
   }
   if (u.hasProgram) {
     const k = kindBadge(u.kind);
@@ -659,8 +746,8 @@ function programStatusPill(status, prefix) {
 /** Detail-header pills: like `rowPills(u)`, but when a community listing's own code status
  *  differs from the program's deployer entry's status (`resolved`), labels both side by side
  *  (`Listing: Fresh` + `Deployer: Stale`) so the header never contradicts the page body. */
-export function detailPills(u, resolved) {
-  const base = rowPills(u);
+export function detailPills(u, resolved, st) {
+  const base = rowPills(u, st);
   if (!u || !u.hasProgram || u.kind === "deployer") return base;
   const depStatus = resolved && resolved.deployer && resolved.freshness ? String(resolved.freshness.status || "") : "";
   if (!depStatus || depStatus === u.programStatus) return base;
@@ -725,23 +812,36 @@ export function wantsAllPages(query, filter) {
   return String(query || "") !== "" || (filter || "all") !== "all";
 }
 
+/** Whether `filterLoadingLine` is already showing loading progress under a non-All filter,
+ *  so `listStatus` does not repeat a second loading count in the list card. */
+function pillShowsLoading(st) {
+  if (!st || st.problem || st.all === false) return false;
+  const key = st.filter || "all";
+  if (key === "all") return false;
+  if (st.loading && st.items) return true;
+  if (st.checkingNames || st.lnsActive) return true;
+  if (st.checkingApps && key === "verified") return true;
+  return false;
+}
+
 /** The line above the list. `st`: {loading, problem, query, filter, shown, items, total, next, all,
- *  checkingNames, checkedNames, namesTotal, checkingApps, checkedApps, appsTotal}
+ *  lnsActive, checkingNames, checkedNames, namesTotal, checkingApps, checkedApps, appsTotal}
  *  (counts are numbers; `all` = the list reads every page while searching or filtering). */
 export function listStatus(st) {
   if (st.problem) return clean(st.problem);
   const narrowing = wantsAllPages(st.query, st.filter);
   if (st.loading && !st.items) return "Reading the registry…";
-  if (st.loading) return narrowing ? `Searching the whole registry: ${st.items} entries read so far…` : `Reading more: ${st.items} of ${st.total} entries…`;
-  const scope = !narrowing ? "" : st.next ? ` in the newest ${st.items} entries only (More reads older ones)` : st.all === false ? "" : " (the whole registry)";
-  if (st.checkingNames) {
+  const pillLoading = pillShowsLoading(st);
+  if (st.loading && !pillLoading) return narrowing ? `Searching the whole registry: ${st.items} entries read so far…` : `Reading more: ${st.items} of ${st.total} entries…`;
+  const scope = (!narrowing || pillLoading) ? "" : st.next ? ` in the newest ${st.items} entries only (More reads older ones)` : st.all === false ? "" : " (the whole registry)";
+  if (st.checkingNames && !pillLoading) {
     const checked = Number(st.checkedNames || 0);
     const ofTotal = Number(st.namesTotal || st.items || st.total || 0);
     const checking = `Checking names: ${checked} of ${ofTotal}…`;
     if (st.query) return `${st.shown} matching “${clean(st.query)}”${scope} · ${checking}`;
     return checking;
   }
-  if (st.checkingApps) {
+  if (st.checkingApps && !pillLoading) {
     const checked = Number(st.checkedApps || 0);
     const ofTotal = Number(st.appsTotal || 0);
     const checking = `Checking apps: ${checked} of ${ofTotal}…`;
@@ -756,10 +856,35 @@ export function listStatus(st) {
 /** The line in an empty list, or "". */
 export function emptyText(st) {
   if (st.loading || st.problem || st.shown > 0) return "";
+  if (st.lnsActive && (st.query || st.filter === "installable" || st.filter === "verified")) return "";
+  if (st.checkingApps && st.filter === "verified" && !st.query) return "";
   if (st.next) return "Nothing here in the entries read so far: More reads older entries.";
   if (st.filter === "verified" && !st.query) return "No entry is verified yet: a verified app's LNS name, repository and release files all agree.";
   if (st.filter === "mine" && !st.query) return "None of the entries is written by this account.";
   return "Nothing matches.";
+}
+
+/** Small plain line shown by the filter pills while entries are still streaming in under a
+ *  filter other than All, so a partial Installable or Verified list does not look final. */
+export function filterLoadingLine(st) {
+  if (!st || !st.unifiedOk || st.problem) return "";
+  const key = st.filter || "all";
+  if (key === "all") return "";
+  if (st.loading) {
+    const rem = Math.max(0, Number(st.total || 0) - Number(st.items || 0));
+    return rem > 0 ? `Still loading ${rem} more ${rem === 1 ? "entry" : "entries"}…` : "Still loading entries…";
+  }
+  if (st.lnsActive) {
+    const total = Number(st.lnsTotal || st.items || 0);
+    const done = Number(st.lnsChecked || 0);
+    const rem = Math.max(0, total - done);
+    return rem > 0 ? `Still loading ${rem} more ${rem === 1 ? "entry" : "entries"}…` : "Still loading entries…";
+  }
+  if (st.appCheckActive && key === "verified") {
+    const rem = Math.max(0, Number(st.appCheckTotal || 0) - Number(st.appCheckDone || 0));
+    return rem > 0 ? `Still checking ${rem} more ${rem === 1 ? "app" : "apps"}…` : "Still checking apps…";
+  }
+  return "";
 }
 
 /** Normalise search text: lower case; `_`, `-`, `.`, `/` and common punctuation count as spaces. */
@@ -1051,8 +1176,6 @@ export function matchesQuery(u, query) {
   return rankQuery(u, query) > 0;
 }
 
-/** The visible list: when a query is on, filtered by `rankQuery(u, query) > 0` and ordered by
- *  score (highest first, then newest). */
 /** Whether an entry can be installed from a Basecamp repository (a validated `https://` catalog
  *  URL). Manual `.lgx`-only listings without a repository are excluded from the Installable pill. */
 function canInstallFromRepo(u) {
@@ -1105,6 +1228,9 @@ function isAppRow(u) {
   return list(u.entry && u.entry.tags).indexOf("app") >= 0;
 }
 
+/** The visible list: when a query is on, filtered by `rankQuery(u, query) > 0` and ordered by
+ *  score (highest first), then verified app checks, then entries with a Basecamp catalog, then
+ *  app rows over bare programs, then newest `seq`. */
 export function shownItems(items, query, unifiedOk) {
   const arr = list(items);
   if (!unifiedOk) return arr;
@@ -1116,17 +1242,231 @@ export function shownItems(items, query, unifiedOk) {
     const r = scoreQuery(u, query);
     if (r.score > 0) {
       if (r.hasExactStruct) hasReal = true;
-      scored.push({ u: u, s: r.score, descOnly: r.descOnly, app: isAppRow(u) ? 1 : 0, seq: Number(u && u.seq ? u.seq : 0), idx: i });
+      scored.push({
+        u: u,
+        s: r.score,
+        descOnly: r.descOnly,
+        verified: u && u.isVerified ? 1 : 0,
+        catalog: canInstallFromRepo(u) ? 1 : 0,
+        app: isAppRow(u) ? 1 : 0,
+        seq: Number(u && u.seq ? u.seq : 0),
+        idx: i,
+      });
     }
   }
   const kept = hasReal ? scored.filter((x) => !x.descOnly) : scored;
   kept.sort((a, b) => {
     if (b.s !== a.s) return b.s - a.s;
+    if (b.verified !== a.verified) return b.verified - a.verified;
+    if (b.catalog !== a.catalog) return b.catalog - a.catalog;
     if (b.app !== a.app) return b.app - a.app;
     if (b.seq !== a.seq) return b.seq - a.seq;
     return a.idx - b.idx;
   });
   return kept.map((x) => x.u);
+}
+
+/** Whether an entry should show app detail sections (Three checks, descriptor rows/note). */
+export function isAppDetail(u) {
+  return !!(u && (isAppRow(u) || u.verdict || u.lnsName));
+}
+
+/** Whether opening entry `u` should call `check_app` right away: always for entries with an LNS
+ *  name, and also for app entries whose descriptor has not been read yet (so the single-entry
+ *  `check_app` call fetches its descriptor immediately instead of waiting for background batches). */
+export function shouldFetchOnOpen(u, st) {
+  if (!u || u.legacy || (st && st.unifiedOk === false)) return false;
+  if (entryPublisher(u) !== "") return true;
+  if (!u.address) return false;
+  return isAppRow(u) && !u.descriptor && !u.descriptorChecked;
+}
+
+/** Descriptor loading state for entry `u`:
+ *  - `"ready"`: `u.descriptor` is present;
+ *  - `"loading"`: a single-entry fetch is in flight, or background descriptor batches have not
+ *    processed this entry yet while loading/batches are still running;
+ *  - `"failed"`: reading the descriptor failed or was refused (rejected, `descriptor_note`,
+ *    single-entry fetch error, or background batch failure before reaching this entry);
+ *  - `"none"`: checked/settled without a descriptor and without an error. */
+export function descriptorState(u, st) {
+  if (!u) return "none";
+  if (u.descriptor) return "ready";
+  const s = st || {};
+  if (s.fetchInFlight) return "loading";
+  const v = s.verdict || u.verdict || null;
+  const hasDescNote = !!(
+    (u.descriptorNote && String(u.descriptorNote).trim() !== "")
+    || (v && v.descriptor_note && String(v.descriptor_note).trim() !== "")
+  );
+  if (u.descriptorRejected || hasDescNote || s.fetchFailed) return "failed";
+  if (!u.descriptorChecked && s.lnsFailed) return "failed";
+  if (!u.descriptorChecked && !u.legacy && s.unifiedOk !== false && (s.loading || s.lnsActive)) return "loading";
+  return "none";
+}
+
+/** Plain line shown under Three checks when an app entry has no descriptor loaded, or "". */
+export function descriptorNote(u, isApp, st) {
+  if (!u || !isApp) return "";
+  const state = descriptorState(u, st);
+  if (state === "ready") return "";
+  if (state === "loading") return "Reading this listing's descriptor from Logos Storage…";
+  if (state === "failed") {
+    if (u.descriptorRejected) {
+      return `Its descriptor was ignored (${clean(u.descriptorRejected)}): these are the entry's own fields.`;
+    }
+    return "Its descriptor (title, release files, platforms) could not be read from Logos Storage here: these are the entry's own fields.";
+  }
+  return "This listing has no app descriptor (title, release files, platforms): these are the entry's own fields.";
+}
+
+/** Plain line shown inside Three checks when `verdict` is null and the entry truly names no LNS
+ *  name. Returns "" whenever the entry has an LNS name (whether checking, queued, or failed),
+ *  whenever a verdict is already present, or while a fetch / descriptor read is still pending. */
+export function noLnsNameNote(u, verdict, descState, fetchInFlight) {
+  if (!u || verdict) return "";
+  if (entryPublisher(u) !== "") return "";
+  if (fetchInFlight || descState === "loading") return "";
+  return "This entry names no LNS name, so no check can pass: it shows as Listed.";
+}
+
+/** Plain line shown in the Install card when no Basecamp repository or platform .lgx is shown.
+ *  Never claims "names no Basecamp repository" while the descriptor is still being read or failed. */
+export function installMissingRepoNote(target, descState, hostPlatform) {
+  if (!target || target.canOneClick || list(target.platformFiles).length > 0) return "";
+  if (descState === "loading") return "Reading this listing's descriptor from Logos Storage…";
+  if (descState === "failed") return "Its descriptor could not be read from Logos Storage, so its Basecamp repository could not be checked.";
+  if (target.hasOtherPlatformFiles && hostPlatform) {
+    return `This listing names no Basecamp repository, and has no release package for ${platformLabel(hostPlatform)}.`;
+  }
+  return "This listing names no Basecamp repository.";
+}
+
+/** Short, inert single-line reason for inline detail failure text (capped so a long RPC error
+ *  cannot flood a detail row). */
+function shortReason(err) {
+  const s = clean(err).trim();
+  if (!s) return "";
+  return s.length > 120 ? s.slice(0, 119).trim() + "…" : s;
+}
+
+function failedText(prefix, err) {
+  const r = shortReason(err);
+  return r ? `${prefix}: ${r}` : prefix;
+}
+
+function hasFullVerdict(v) {
+  return !!(v && (
+    v.is_verified
+    || v.status === "mismatch"
+    || v.status === "held_in_trust"
+    || Number(v.checked_at) > 0
+  ));
+}
+
+/** Detail pane "Code" row from `resolve_program` + its async state (`"idle" | "loading" | "ready" | "failed"`).
+ *  Shows "…" while loading, "no program deployed" only when `resolve_program` answered without a
+ *  header, and "couldn't read it: <short reason>" on failure. */
+export function codeRowText(resolved, state, error) {
+  if (state === "loading") return "…";
+  if (state === "failed") return failedText("couldn't read it", error);
+  if (state !== "ready") return "";
+  if (resolved && resolved.header) {
+    const h = resolved.header;
+    const img = clean(h.image_id || "").slice(0, 16);
+    return `${h.immutable ? "immutable" : "upgradeable by its header key"}, image ${img}…`;
+  }
+  return "no program deployed";
+}
+
+/** Detail pane "Verified here" row from `program_label` + its async state.
+ *  Shows "…" while loading, the local verify result when ready, and "couldn't check it: <short reason>" on failure. */
+export function verifiedHereText(label, state, error, programId) {
+  if (state === "loading") return "…";
+  if (state === "failed") return failedText("couldn't check it", error);
+  if (state !== "ready") return "";
+  if (label && label.verified) return "yes: this machine rebuilt the running code from its source";
+  return `no (run \`lezreg verify ${shortId(programId)} --mark\`)`;
+}
+
+/** Detail pane "Community" row from `third_party_entries` + its async state.
+ *  Shows "…" while loading, "none" only when `third_party_entries` answered empty, and a failure line on error. */
+export function communityRowText(community, state, error) {
+  if (state === "loading") return "…";
+  if (state === "failed") return failedText("couldn't read it", error);
+  if (state !== "ready") return "";
+  const n = list(community).length;
+  return n ? `${n} community entr${n === 1 ? "y" : "ies"} for this program` : "none";
+}
+
+/** Detail pane IDL box from `get_idl` + its async state (never invents an IDL object on failure). */
+export function idlBoxSummary(idl, state, error) {
+  if (state === "loading") return { ok: false, text: "Fetching the IDL from Logos Storage…", instructions: [] };
+  if (state === "failed") return { ok: false, text: failedText("Couldn't read the IDL", error), instructions: [] };
+  if (state !== "ready") return { ok: false, text: "", instructions: [] };
+  return idlSummary(idl);
+}
+
+/** Warning/status line in the Install in Basecamp card when an app is not verified.
+ *  Shows "Checking its LNS name and release…" while `check_app` is in flight instead of claiming "Not verified". */
+export function installVerifyNote(target, u, claimState, claimError, pendingSt) {
+  if (!target || target.verified) return { text: "", tone: "dim", bold: false };
+  if (target.mismatch) {
+    return { text: "Install disabled: the LNS name, repository and release files disagree.", tone: "bad", bold: true };
+  }
+  if (claimState === "loading" || (claimState === "idle" && isVerdictPending(u, pendingSt))) {
+    return { text: "Checking its LNS name and release…", tone: "dim", bold: false };
+  }
+  const hasListCheck = !!(u && u.verdict && (hasFullVerdict(u.verdict) || (u.verdict.status === "listed" && u.verdict.failed_check)));
+  if (claimState === "failed" && !hasListCheck) {
+    const r = shortReason(claimError).replace(/\.+$/, "");
+    const head = r ? `Couldn't check its LNS name and release: ${r}.` : "Couldn't check its LNS name and release.";
+    return { text: `${head} Check the repository before installing.`, tone: "warn", bold: false };
+  }
+  if ((u && u.claimsInTrust) || target.status === "held_in_trust") {
+    return { text: "Not verified by its developer yet (listed in trust). Check the repository before installing.", tone: "warn", bold: false };
+  }
+  return { text: "Not verified by an LNS name yet. Check the repository before installing.", tone: "dim", bold: false };
+}
+
+/** Header pill, source label, and note for the Three checks card.
+ *  Shows "Checking…" while an initial check is in flight and "Check failed" when it errors with no verdict,
+ *  instead of "Listed" / "not verified … yet" or "from the list". */
+export function checkCardHeader(u, verdict, claim, claimState, claimError, pendingSt) {
+  if (claimState === "loading") {
+    if (hasFullVerdict(verdict)) {
+      const b = verdictBadge(shownStatus(verdict, u));
+      return { text: b.text, tone: b.tone, source: "checking…", note: b.note };
+    }
+    return {
+      text: "Checking…",
+      tone: "dim",
+      source: "",
+      note: "Checking its LNS name, repository and release files…",
+    };
+  }
+  if (claimState === "failed") {
+    if (verdict) {
+      const b = verdictBadge(shownStatus(verdict, u));
+      return { text: b.text, tone: b.tone, source: "from the list (re-check failed)", note: b.note };
+    }
+    return {
+      text: "Check failed",
+      tone: "warn",
+      source: "",
+      note: failedText("Couldn't run the checks", claimError),
+    };
+  }
+  if (claimState === "idle" && isVerdictPending(u, pendingSt) && !hasFullVerdict(verdict)) {
+    return {
+      text: "Checking…",
+      tone: "dim",
+      source: "",
+      note: "Checking its LNS name, repository and release files…",
+    };
+  }
+  const b = verdictBadge(shownStatus(verdict, u));
+  const source = claim ? "checked just now" : verdict ? "from the list" : "";
+  return { text: b.text, tone: b.tone, source: source, note: b.note };
 }
 
 /** Detail rows from an app's lezreg-app/1 descriptor: `[{key, value}]`. */
@@ -1401,13 +1741,27 @@ export function uploadedText(u, lnsName) {
 export function withVerdict(u, v) {
   if (!u || !v) return u;
   const patch = { verdict: v };
+  const sameEntry = !v.binding || !u.address || v.binding.entry === u.address;
   // If list_unified skipped fetching the descriptor (e.g. time budget) and check_app fetched a
   // hash-checked descriptor for this exact module, attach it so the Install card sees catalog/files.
   const vd = v.descriptor && typeof v.descriptor === "object" ? v.descriptor : null;
   if (!u.descriptor && vd && (!vd.module || vd.module === u.module)) {
     patch.descriptor = vd;
+    patch.descriptorRejected = "";
+    patch.descriptorNote = "";
     if (vd.title && (!u.title || u.title === u.module)) patch.title = String(vd.title);
+    if (vd.release && vd.release.version) patch.version = String(vd.release.version);
+    if (vd.lns_name && !u.lnsName) patch.lnsName = String(vd.lns_name);
+    if (vd.repo && !u.repo) patch.repo = String(vd.repo);
+    if (vd.trust && vd.trust.in_trust) patch.claimsInTrust = true;
     if (safeCatalogUrl(vd.catalog || "")) patch.isInstallable = true;
+  }
+  if (sameEntry) {
+    patch.descriptorChecked = true;
+    patch.lnsChecked = true;
+    if (!patch.descriptor && !u.descriptor) {
+      patch.descriptorNote = v.descriptor_note ? clean(v.descriptor_note) : "";
+    }
   }
   const next = Object.assign({}, u, patch);
   // Verified only when the verdict is about exactly this entry, its module and the descriptor
@@ -1417,9 +1771,10 @@ export function withVerdict(u, v) {
 }
 
 /** Status pill for an app listing (same rule as rowPills: claimsInTrust shows "Listed in trust"
- *  until a bound verdict decides otherwise). */
-export function appListingBadge(u) {
+ *  until a bound verdict decides otherwise; pending checks show "Checking…"). */
+export function appListingBadge(u, st) {
   if (!u) return verdictBadge("listed");
+  if (isVerdictPending(u, st)) return { text: "Checking…", tone: "dim" };
   const status = shownStatus(u.verdict, u);
   if (u.claimsInTrust && (status === "listed" || status === "unchecked")) return { text: "Listed in trust", tone: "warn" };
   const b = verdictBadge(status);
@@ -1454,6 +1809,32 @@ export function programAppListings(u, allItems) {
 }
 
 // ── Install in Basecamp (apps.install + manual fallback) ──────────────────────────────────
+
+/** This app's own module name, LNS publisher, and version (kept equal to registry_browser/metadata.json). */
+export const SELF_MODULE = "registry_browser";
+export const SELF_PUBLISHER = "nameswallet";
+export const APP_VERSION = "0.4.6";
+
+/** Whether a verified install target is this running app itself (must match module, bound verified
+ *  status, no mismatch, and this app's own LNS publisher). */
+export function isSelfApp(target) {
+  return !!(target
+    && target.module === SELF_MODULE
+    && target.verified === true
+    && target.mismatch === false
+    && target.publisher === SELF_PUBLISHER);
+}
+
+/** Plain line shown on this app's own listing, or "" for every other app. */
+export function selfAppNote(target) {
+  return isSelfApp(target) ? `You're using this app (${versionText(APP_VERSION)})` : "";
+}
+
+/** Label for the primary App Manager button on an installable listing. */
+export function installButtonLabel(target, busy) {
+  if (busy) return "Opening App Manager…";
+  return isSelfApp(target) ? "Check for updates in App Manager" : "Install in App Manager";
+}
 
 /** A public https:// Basecamp repository URL (matching sdk/rust/src/app_descriptor.rs), or "".
  *  No credentials, no loopback/private/IPv4/IPv6 literal, no query or fragment, <= 256 chars,
@@ -1557,6 +1938,7 @@ export function installTarget(u, verdict, platform) {
   const repositoryUrl = rawCatalog !== "" ? safeCatalogUrl(rawCatalog) : "";
   const repositoryRejected = rawCatalog.trim() !== "" && repositoryUrl === "";
   const status = shownStatus(verdict, u);
+  const verified = status === "verified" || status === "verified_digest";
   const rel = d && d.release ? d.release : null;
   const allLgx = platformFiles(rel && rel.files, "");
   const matched = platformFiles(rel && rel.files, platform);
@@ -1569,6 +1951,7 @@ export function installTarget(u, verdict, platform) {
   const rootHash = appFileRoot(rel && rel.files, appModule, platform);
   return {
     module: u.module,
+    publisher: verified ? entryPublisher(u) : "",
     version: version,
     rootHash: rootHash,
     repositoryUrl: repositoryUrl,
@@ -1576,7 +1959,7 @@ export function installTarget(u, verdict, platform) {
     repositoryRejected: repositoryRejected,
     status: status,
     mismatch: status === "mismatch",
-    verified: status === "verified" || status === "verified_digest",
+    verified: verified,
     releasePage: linkUrl(rel && rel.page),
     platformFiles: matched,
     hasOtherPlatformFiles: allLgx.length > 0 && matched.length === 0,

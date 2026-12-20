@@ -45,23 +45,42 @@ Item {
     property int listCallsInFlight: 0  // any list_unified call currently running on program_registry
     property bool lnsActive: false     // background LNS name checking over loaded entries
     property bool lnsInFlight: false
+    property bool lnsFailed: false
     property string lnsCursor: ""
     property int lnsRawDone: 0
     property int loadedRawCount: 0
     property int lnsChecked: 0
     property int lnsTotal: 0
     property bool appCheckInFlight: false
+    property string appCheckCurrent: "" // entry address currently being checked by runNextAppCheck
     property var appCheckQueue: []      // entry addresses awaiting background check_app
     property var appCheckSeen: []       // addresses already queued in this list load (capped at BG_APP_CHECK_LIMIT)
     property int appCheckDone: 0
     property int appCheckTotal: 0
     readonly property bool appCheckActive: appCheckInFlight || appCheckQueue.length > 0
+    readonly property var pendingState: ({
+        unifiedOk: root.unifiedOk,
+        loading: root.loading,
+        lnsActive: root.lnsActive,
+        appCheckQueue: root.appCheckQueue,
+        appCheckCurrent: root.appCheckCurrent,
+        detailCheckAddr: root.claimBusy && root.selected ? root.selected.address : ""
+    })
     readonly property bool userBusy: userCallsInFlight > 0 || installBusy || navBusy !== "" || loading
+    function scheduleNextBg() {
+        var step = Logic.nextBgStep({
+            unifiedOk: root.unifiedOk,
+            userBusy: root.userBusy,
+            lnsActive: root.lnsActive,
+            lnsInFlight: root.lnsInFlight,
+            appCheckInFlight: root.appCheckInFlight,
+            appCheckQueued: root.appCheckQueue.length
+        })
+        if (step === "app_check") appCheckTimer.restart()
+        else if (step === "lns_batch") lnsQueueTimer.restart()
+    }
     onUserBusyChanged: {
-        if (!userBusy) {
-            if (lnsActive && !lnsInFlight && !appCheckInFlight) lnsQueueTimer.restart()
-            else if (!lnsActive && !lnsInFlight && !appCheckInFlight && appCheckQueue.length > 0) appCheckTimer.restart()
-        }
+        if (!userBusy) scheduleNextBg()
     }
     Timer {
         id: lnsQueueTimer
@@ -112,7 +131,10 @@ Item {
     property string navBusy: ""        // "", "repos", or "packages"
     property var navNotice: null       // null or {tone, text}
     property var claim: null           // check_app for it: the live three-check verdict (module-fetched)
-    property bool claimBusy: false
+    property string claimState: "idle" // "idle" | "loading" | "ready" | "failed"
+    property string claimError: ""
+    readonly property bool claimBusy: claimState === "loading"
+    readonly property bool claimFailed: claimState === "failed"
     property string claimLgx: ""       // a downloaded .lgx to check its release files against
     // The + Add form (right pane): one screen, one approval.
     property bool adding: false
@@ -130,9 +152,18 @@ Item {
     property bool stubOpen: false
     property bool addSheet: false      // the confirm sheet is for the plan (confirm_add), not an author change
     property var resolved: null        // resolve_program for its program
+    property string resolvedState: "idle"
+    property string resolvedError: ""
     property var idl: null             // get_idl
+    property string idlState: "idle"
+    property string idlError: ""
     property var label: null           // program_label (the local verify mark)
+    property string labelState: "idle"
+    property string labelError: ""
+    readonly property bool labelBusy: labelState === "loading"
     property var community: []         // third_party_entries
+    property string communityState: "idle"
+    property string communityError: ""
     property bool settingsOpen: false
     property string editVersion: ""
     property string editDescription: ""
@@ -159,7 +190,14 @@ Item {
     readonly property bool narrow: width - 40 < 760
     readonly property bool paneOpen: !!selected || adding
     readonly property int listWidth: Math.round(Math.max(300, Math.min(420, (width - 40) * 0.4)))
-    function back() { openGen++; selected = null; adding = false; change = null; addSheet = false; if (noticeWhere !== "top" && noticeWhere !== "list") notice = "" }
+    function resetDetailState() {
+        resolved = null; resolvedState = "idle"; resolvedError = ""
+        idl = null; idlState = "idle"; idlError = ""
+        label = null; labelState = "idle"; labelError = ""
+        community = []; communityState = "idle"; communityError = ""
+        claim = null; claimState = "idle"; claimError = ""; claimLgx = ""
+    }
+    function back() { openGen++; selected = null; resetDetailState(); adding = false; change = null; addSheet = false; if (noticeWhere !== "top" && noticeWhere !== "list") notice = "" }
 
     readonly property bool bridgeReady: !!backend && replicaValid && backend.ready === true && typeof backend.callRegistry === "function"
 
@@ -287,12 +325,14 @@ Item {
         appCheckTimer.stop()
         lnsActive = false
         lnsInFlight = false
+        lnsFailed = false
         lnsCursor = ""
         lnsRawDone = 0
         loadedRawCount = 0
         lnsChecked = 0
         lnsTotal = 0
         appCheckInFlight = false
+        appCheckCurrent = ""
         appCheckQueue = []
         appCheckSeen = []
         appCheckDone = 0
@@ -336,7 +376,7 @@ Item {
             if (next === "" || pagesRead >= maxPages) {
                 if (items.length > 0 && lnsRawDone < loadedRawCount) {
                     lnsActive = true
-                    if (!userBusy && !lnsInFlight && !appCheckInFlight) lnsQueueTimer.restart()
+                    scheduleNextBg()
                 }
             } else {
                 readRest()
@@ -361,33 +401,29 @@ Item {
         if (!unifiedOk || !lnsActive || lnsInFlight || appCheckInFlight || userBusy) return
         if (items.length === 0 || lnsRawDone >= loadedRawCount || (lnsRawDone > 0 && lnsCursor === "")) {
             lnsActive = false
-            if (!userBusy && appCheckQueue.length > 0) appCheckTimer.restart()
+            scheduleNextBg()
             return
         }
         if (next !== "" && lnsCursor !== "" && lnsCursor === next) {
             lnsActive = false
-            if (!userBusy && appCheckQueue.length > 0) appCheckTimer.restart()
+            scheduleNextBg()
             return
         }
         var gen = listGen
         var remaining = loadedRawCount - lnsRawDone
         var batchLimit = Math.min(Logic.LNS_BATCH_SIZE, Math.max(1, remaining))
         var o = Logic.listOptions("all", lnsCursor, myAccount, { check_lns: true, fetch_descriptors: true, limit: batchLimit })
-        if (!o.ok) { lnsActive = false; return }
+        if (!o.ok) { lnsActive = false; scheduleNextBg(); return }
         var sentCursor = lnsCursor
         lnsInFlight = true
         ask("list_unified", [JSON.stringify(o.options)], function(v) {
             if (gen !== root.listGen) return
             lnsInFlight = false
-            var got = (v.items || []).map(function(i) { return Logic.unified(i) })
+            lnsFailed = false
+            var batchFetched = !v.throttled
+            var got = (v.items || []).map(function(i) { return Logic.unified(i, { descriptorChecked: batchFetched, lnsChecked: batchFetched }) })
             var rawBatch = Number(v.raw_count || got.length)
             var merged = Logic.mergeByAddress(items, got)
-            if (merged.changed) {
-                replaceItemsKeepingScroll(merged.items)
-                if (selected && merged.byAddress[selected.address]) {
-                    selected = merged.byAddress[selected.address]
-                }
-            }
             var batchRows = []
             for (var bi = 0; bi < got.length; bi++) {
                 var ga = got[bi] && got[bi].address
@@ -399,6 +435,12 @@ Item {
                 appCheckQueue = appCheckQueue.concat(addChecks)
                 appCheckTotal = appCheckSeen.length
             }
+            if (merged.changed) {
+                replaceItemsKeepingScroll(merged.items)
+                if (selected && merged.byAddress[selected.address]) {
+                    selected = merged.byAddress[selected.address]
+                }
+            }
             lnsRawDone += rawBatch
             lnsChecked = Math.min(items.length, lnsChecked + (merged.matched || got.length))
             lnsTotal = items.length
@@ -406,35 +448,36 @@ Item {
             lnsCursor = nextCur
             if (rawBatch === 0 || nextCur === "" || nextCur === sentCursor || (root.next !== "" && nextCur === root.next) || lnsRawDone >= loadedRawCount) {
                 lnsActive = false
-                if (!userBusy && appCheckQueue.length > 0) appCheckTimer.restart()
-            } else if (!userBusy) {
-                lnsQueueTimer.restart()
             }
+            scheduleNextBg()
         }, function(e, code) {
             if (gen !== root.listGen) return
             lnsInFlight = false
             lnsActive = false
-            if (!userBusy && appCheckQueue.length > 0) appCheckTimer.restart()
+            lnsFailed = true
+            scheduleNextBg()
         }, 60000, { background: true })
     }
 
     function runNextAppCheck() {
-        if (!unifiedOk || lnsActive || lnsInFlight || appCheckInFlight || userBusy) return
+        if (!unifiedOk || lnsInFlight || appCheckInFlight || userBusy) return
         while (appCheckQueue.length > 0) {
             var addr = appCheckQueue[0]
-            appCheckQueue = appCheckQueue.slice(1)
             var u = null
             for (var i = 0; i < items.length; i++) {
                 if (items[i] && items[i].address === addr) { u = items[i]; break }
             }
             if (!u || !u.lnsName || u.isVerified || (u.verdict && (Number(u.verdict.checked_at) > 0 || u.verdict.status === "mismatch"))) {
+                appCheckQueue = appCheckQueue.slice(1)
                 appCheckDone++
                 continue
             }
             var input = Logic.checkInput(u, "")
-            if (!input) { appCheckDone++; continue }
+            if (!input) { appCheckQueue = appCheckQueue.slice(1); appCheckDone++; continue }
             var gen = listGen
+            appCheckCurrent = addr
             appCheckInFlight = true
+            appCheckQueue = appCheckQueue.slice(1)
             ask("check_app", [JSON.stringify(input)], function(v) {
                 if (gen !== root.listGen) return
                 appCheckInFlight = false
@@ -446,25 +489,22 @@ Item {
                         selected = applied.updated
                     }
                 }
-                if (!userBusy) {
-                    if (lnsActive && !lnsInFlight) lnsQueueTimer.restart()
-                    else if (appCheckQueue.length > 0) appCheckTimer.restart()
-                }
+                appCheckCurrent = ""
+                scheduleNextBg()
             }, function(e, code) {
                 if (gen !== root.listGen) return
                 appCheckInFlight = false
+                appCheckCurrent = ""
                 if (code === "rate_limited") {
                     appCheckQueue = []
                 } else {
                     appCheckDone++
-                    if (!userBusy) {
-                        if (lnsActive && !lnsInFlight) lnsQueueTimer.restart()
-                        else if (appCheckQueue.length > 0) appCheckTimer.restart()
-                    }
                 }
+                scheduleNextBg()
             }, 60000, { background: true })
             return
         }
+        scheduleNextBg()
     }
 
     function loadLegacy(more) {
@@ -505,6 +545,7 @@ Item {
         filter = key
         openGen++
         selected = null
+        resetDetailState()
     }
 
     function open(u) {
@@ -512,21 +553,45 @@ Item {
         var gen = openGen
         adding = false
         addSheet = false
+        resetDetailState()
+        unsay("detail")
+        var hasProg = !!(u.hasProgram && u.program)
+        if (hasProg) {
+            resolvedState = "loading"
+            labelState = "loading"
+            communityState = "loading"
+            idlState = "loading"
+        }
         selected = u
-        resolved = null; idl = null; label = null; community = []
-        claim = null; claimBusy = false; claimLgx = ""
         change = null
         editVersion = u.entry ? u.entry.version : ""
         editDescription = u.entry ? u.entry.description : ""
-        if (u.hasProgram && u.program) {
+        if (hasProg) {
             var detailOpts = { detail: true, openGen: gen }
-            ask("resolve_program", [u.program], function(v) { if (gen === root.openGen) resolved = v }, function(e) { if (gen === root.openGen) say(e, "detail") }, 20000, detailOpts)
-            ask("program_label", [u.program], function(v) { if (gen === root.openGen) label = v }, function(e) {}, 20000, detailOpts)
-            ask("third_party_entries", [u.program], function(v) { if (gen === root.openGen) community = v }, function(e) {}, 20000, detailOpts)
-            ask("get_idl", [u.program], function(v) { if (gen === root.openGen) idl = v }, function(e) { if (gen === root.openGen) idl = { status: "unavailable: " + e, idl: null } }, 30000, detailOpts)
+            ask("resolve_program", [u.program], function(v) {
+                if (gen === root.openGen) { resolved = v; resolvedState = "ready"; resolvedError = "" }
+            }, function(e) {
+                if (gen === root.openGen) { resolved = null; resolvedState = "failed"; resolvedError = String(e || ""); say(e, "detail") }
+            }, 20000, detailOpts)
+            ask("program_label", [u.program], function(v) {
+                if (gen === root.openGen) { label = v; labelState = "ready"; labelError = "" }
+            }, function(e) {
+                if (gen === root.openGen) { label = null; labelState = "failed"; labelError = String(e || "") }
+            }, 20000, detailOpts)
+            ask("third_party_entries", [u.program], function(v) {
+                if (gen === root.openGen) { community = Array.isArray(v) ? v : []; communityState = "ready"; communityError = "" }
+            }, function(e) {
+                if (gen === root.openGen) { community = []; communityState = "failed"; communityError = String(e || "") }
+            }, 20000, detailOpts)
+            ask("get_idl", [u.program], function(v) {
+                if (gen === root.openGen) { idl = v; idlState = "ready"; idlError = "" }
+            }, function(e) {
+                if (gen === root.openGen) { idl = null; idlState = "failed"; idlError = String(e || "") }
+            }, 30000, detailOpts)
         }
-        // An app's verdict, checked again now against its LNS name (the list's may be older).
-        if (u.lnsName) checkNow()
+        // Check an entry with an LNS name right away, or fetch a single app entry's descriptor
+        // via check_app if background batches have not read it yet.
+        if (Logic.shouldFetchOnOpen(u, { unifiedOk: root.unifiedOk })) checkNow()
     }
 
     /// The three checks for the open entry, by the module (check_app): the LNS name, then the
@@ -539,10 +604,11 @@ Item {
         var addr = u.address
         var input = Logic.checkInput(u, claimLgx)
         if (refresh) input.refresh = true
-        claimBusy = true
+        claimState = "loading"
+        claimError = ""
         ask("check_app", [JSON.stringify(input)], function(v) {
             if (gen !== root.openGen || !root.selected || root.selected.address !== addr) return
-            claim = v; claimBusy = false
+            claim = v; claimState = "ready"; claimError = ""
             var idx = -1
             for (var k = 0; k < items.length; k++) {
                 if (items[k] && items[k].address === addr) { idx = k; break }
@@ -552,11 +618,15 @@ Item {
                 nextItems[idx] = Logic.withVerdict(items[idx], v)
                 replaceItemsKeepingScroll(nextItems)
                 selected = nextItems[idx]
+            } else {
+                selected = Logic.withVerdict(selected, v)
             }
         }, function(e, code) {
             if (gen === root.openGen && root.selected && root.selected.address === addr) {
-                claimBusy = false
-                say("The check could not run: " + e + (code ? " (" + code + ")" : ""), "detail-check")
+                var errText = String(e || "") + (code ? " (" + code + ")" : "")
+                claimState = "failed"
+                claimError = errText
+                say("The check could not run: " + errText, "detail-check")
             }
         }, 60000, { detail: true, openGen: gen })
     }
@@ -566,6 +636,7 @@ Item {
                                       lgxPath: addLgx, useName: addUseName, lnsName: addName, allowRemote: remote && remoteOk })
 
     function startAdd() {
+        openGen++
         addFollow = false
         guessHint = ""
         guessFromMetadata = false
@@ -573,6 +644,7 @@ Item {
         guessGen++
         if (noticeWhere !== "top") notice = ""
         selected = null
+        resetDetailState()
         change = null
         addSheet = false
         plan = null
@@ -1291,6 +1363,29 @@ Item {
                 Action { required property var modelData; label: modelData.label; strong: root.filter === modelData.key; onPressed: root.setFilter(modelData.key) }
             }
         }
+        Text { textFormat: Text.PlainText
+            readonly property string line: Logic.filterLoadingLine({
+                unifiedOk: root.unifiedOk,
+                filter: root.filter,
+                loading: root.loading,
+                problem: root.problem,
+                items: root.items.length,
+                total: root.total,
+                lnsActive: root.lnsActive,
+                lnsChecked: root.lnsChecked,
+                lnsTotal: root.lnsTotal,
+                appCheckActive: root.appCheckActive,
+                appCheckDone: root.appCheckDone,
+                appCheckTotal: root.appCheckTotal
+            })
+            visible: root.unifiedOk && (!root.narrow || !root.paneOpen) && line !== ""
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            text: line
+            color: root.dim
+            font.family: root.sans
+            font.pixelSize: root.px(12)
+        }
         RowLayout {
             visible: root.unifiedOk && root.filter === "mine" && (!root.narrow || !root.paneOpen)
             Layout.fillWidth: true
@@ -1364,8 +1459,9 @@ Item {
                 radius: 8; color: root.card; border.color: root.line
                 readonly property var st: ({ loading: root.loading, problem: root.problem, query: root.query, filter: root.filter, shown: root.shown.length,
                                              items: root.items.length, total: root.total, next: root.next, all: root.unifiedOk,
-                                             checkingNames: root.lnsActive, checkedNames: root.lnsChecked, namesTotal: root.lnsTotal,
-                                             checkingApps: !root.lnsActive && root.appCheckActive,
+                                             lnsActive: root.lnsActive,
+                                             checkingNames: root.lnsActive && !root.appCheckInFlight, checkedNames: root.lnsChecked, namesTotal: root.lnsTotal,
+                                             checkingApps: root.appCheckInFlight || (!root.lnsActive && root.appCheckActive),
                                              checkedApps: Math.min(root.appCheckTotal, root.appCheckDone + (root.appCheckInFlight ? 1 : 0)),
                                              appsTotal: root.appCheckTotal })
                 ColumnLayout {
@@ -1401,14 +1497,14 @@ Item {
                                 id: rowCol
                                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8
                                 spacing: 3
-                                // Name and version first (a long name elides, the version stays);
-                                // the pills follow, on the next line when there's no room.
-                                Flow {
-                                    id: rowFlow
+                                // Name and version on the first line (a long name elides, the version stays);
+                                // pills stay grouped on their own line below so one pill never sits alone.
+                                Row {
+                                    id: rowHead
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Text { textFormat: Text.PlainText;
-                                        width: Math.min(implicitWidth, rowFlow.width - (rowVersion.visible ? rowVersion.implicitWidth + 8 : 0))
+                                        width: Math.min(implicitWidth, Math.max(0, rowHead.width - (rowVersion.visible ? rowVersion.implicitWidth + 8 : 0)))
                                         elide: Text.ElideRight
                                         text: Logic.clean(modelData.title)
                                         color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold
@@ -1419,9 +1515,16 @@ Item {
                                         text: Logic.versionText(modelData.version)
                                         color: root.ink; font.family: root.sans; font.pixelSize: root.px(15)
                                     }
+                                }
+                                Flow {
+                                    id: rowPillsFlow
+                                    visible: rowPillRepeater.count > 0
+                                    Layout.fillWidth: true
+                                    spacing: 6
                                     Repeater {
-                                        model: Logic.rowPills(modelData)
-                                        Pill { required property var modelData; text: modelData.text; tone: modelData.tone; maxWidth: rowFlow.width }
+                                        id: rowPillRepeater
+                                        model: Logic.rowPills(modelData, root.pendingState)
+                                        Pill { required property var modelData; text: modelData.text; tone: modelData.tone; maxWidth: rowPillsFlow.width }
                                     }
                                 }
                                 Text { textFormat: Text.PlainText;
@@ -1482,12 +1585,22 @@ Item {
                         readonly property var u: root.selected
                         readonly property var e: u ? u.entry : null
                         readonly property string kind: u ? u.kind : ""
-                        readonly property bool isApp: !!(u && (u.isPureApp || u.verdict || u.lnsName || u.descriptor))
+                        readonly property bool isApp: Logic.isAppDetail(u)
                         readonly property bool hasProgram: !!(u && u.hasProgram)
                         readonly property bool isAuthor: Logic.isEntryAuthor(u, root.myAccount)
                         readonly property string descText: (e && e.description) ? e.description : (u && u.descriptor && u.descriptor.description) ? u.descriptor.description : ""
                         // The live check when it has run, else the list's verdict.
                         readonly property var verdict: root.claim ? root.claim : u ? u.verdict : null
+                        readonly property var descStatus: ({
+                            loading: root.loading,
+                            lnsActive: root.lnsActive,
+                            lnsFailed: root.lnsFailed,
+                            fetchInFlight: root.claimBusy,
+                            fetchFailed: root.claimFailed,
+                            verdict: verdict,
+                            unifiedOk: root.unifiedOk
+                        })
+                        readonly property string descState: Logic.descriptorState(u, descStatus)
                         readonly property var trust: Logic.trustListing(u, verdict)
                         readonly property var install: Logic.installTarget(u, verdict, root.hostPlatform)
                         readonly property var programApps: Logic.programAppListings(u, root.items)
@@ -1503,7 +1616,7 @@ Item {
                                 color: root.ink; font.family: root.sans; font.pixelSize: root.px(22); font.weight: Font.Bold }
                             Text { textFormat: Text.PlainText; visible: text !== ""; text: detail.u ? Logic.versionText(detail.u.version) : ""; color: root.dim; font.family: root.sans; font.pixelSize: root.px(18); height: 30; verticalAlignment: Text.AlignVCenter }
                             Repeater {
-                                model: detail.u ? Logic.detailPills(detail.u, root.resolved) : []
+                                model: detail.u ? Logic.detailPills(detail.u, root.resolved, root.pendingState) : []
                                 Pill { required property var modelData; text: modelData.text; tone: modelData.tone; maxWidth: detailHead.width }
                             }
                             Text { textFormat: Text.PlainText;
@@ -1516,7 +1629,7 @@ Item {
                         Text { textFormat: Text.PlainText;
                             Layout.fillWidth: true
                             visible: detail.hasProgram
-                            text: Logic.kindBadge(detail.kind).note
+                            text: Logic.detailKindNote(detail.u, detail.verdict)
                             color: root.dim; wrapMode: Text.Wrap; font.family: root.sans; font.pixelSize: root.px(12)
                         }
                         Text { textFormat: Text.PlainText;
@@ -1552,18 +1665,21 @@ Item {
                                     color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold
                                 }
                                 Text { textFormat: Text.PlainText
-                                    visible: !!(detail.install && !detail.install.verified)
+                                    readonly property string selfNote: Logic.selfAppNote(detail.install)
+                                    visible: selfNote !== ""
                                     Layout.fillWidth: true; wrapMode: Text.Wrap
-                                    text: !detail.install ? ""
-                                        : detail.install.mismatch ? "Install disabled: the LNS name, repository and release files disagree."
-                                        : ((detail.u && detail.u.claimsInTrust) || detail.install.status === "held_in_trust") ? "Not verified by its developer yet (listed in trust). Check the repository before installing."
-                                        : "Not verified by an LNS name yet. Check the repository before installing."
-                                    color: !detail.install ? root.dim
-                                        : detail.install.mismatch ? root.alarm
-                                        : ((detail.u && detail.u.claimsInTrust) || detail.install.status === "held_in_trust") ? root.brass
-                                        : root.dim
+                                    text: selfNote
+                                    color: root.good
+                                    font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold
+                                }
+                                Text { textFormat: Text.PlainText
+                                    readonly property var vnote: Logic.installVerifyNote(detail.install, detail.u, root.claimState, root.claimError, root.pendingState)
+                                    visible: vnote.text !== ""
+                                    Layout.fillWidth: true; wrapMode: Text.Wrap
+                                    text: vnote.text
+                                    color: root.toneColor(vnote.tone)
                                     font.family: root.sans; font.pixelSize: root.px(13)
-                                    font.weight: detail.install && detail.install.mismatch ? Font.DemiBold : Font.Normal
+                                    font.weight: vnote.bold ? Font.DemiBold : Font.Normal
                                 }
                                 Text { textFormat: Text.PlainText
                                     visible: !!(detail.install && detail.install.repositoryRejected)
@@ -1585,7 +1701,7 @@ Item {
                                     spacing: 8
                                     Action {
                                         objectName: "registry.install"
-                                        label: root.installBusy ? "Opening App Manager…" : "Install in App Manager"
+                                        label: Logic.installButtonLabel(detail.install, root.installBusy)
                                         strong: !!(detail.install && detail.install.canOneClick && !detail.install.mismatch)
                                         enabledNow: !!(detail.install && detail.install.canOneClick && !detail.install.mismatch) && !root.installBusy
                                         onPressed: root.requestInstall(detail.install)
@@ -1734,14 +1850,14 @@ Item {
                                     }
                                 }
                                 ColumnLayout {
-                                    visible: !!(detail.install && !detail.install.canOneClick && detail.install.platformFiles.length === 0)
+                                    id: missingRepoCol
+                                    readonly property string missingRepoText: Logic.installMissingRepoNote(detail.install, detail.descState, root.hostPlatform)
+                                    visible: missingRepoText !== ""
                                     Layout.fillWidth: true
                                     spacing: 6
                                     Text { textFormat: Text.PlainText
                                         Layout.fillWidth: true; wrapMode: Text.Wrap
-                                        text: detail.install && detail.install.hasOtherPlatformFiles && root.hostPlatform !== ""
-                                            ? "This listing names no Basecamp repository, and has no release package for " + Logic.platformLabel(root.hostPlatform) + "."
-                                            : "This listing names no Basecamp repository."
+                                        text: missingRepoCol.missingRepoText
                                         color: root.dim; font.family: root.sans; font.pixelSize: root.px(13)
                                     }
                                     Flow {
@@ -1800,7 +1916,7 @@ Item {
                             Layout.fillWidth: true
                             implicitHeight: checkCol.implicitHeight + 16
                             radius: 6; color: root.slate; border.color: root.line
-                            readonly property var badge: Logic.verdictBadge(Logic.shownStatus(detail.verdict, detail.u))
+                            readonly property var head: Logic.checkCardHeader(detail.u, detail.verdict, root.claim, root.claimState, root.claimError, root.pendingState)
                             ColumnLayout {
                                 id: checkCol
                                 anchors.fill: parent; anchors.margins: 8; spacing: 5
@@ -1809,10 +1925,10 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Text { textFormat: Text.PlainText; text: "Three checks"; color: root.ink; font.family: root.sans; font.pixelSize: root.px(15); font.weight: Font.DemiBold }
-                                    Pill { text: checkCard.badge.text; tone: checkCard.badge.tone; maxWidth: checkHead.width }
-                                    Text { textFormat: Text.PlainText; text: root.claimBusy ? "checking…" : root.claim ? "checked just now" : "from the list"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12); height: 22; verticalAlignment: Text.AlignVCenter }
+                                    Pill { text: checkCard.head.text; tone: checkCard.head.tone; maxWidth: checkHead.width }
+                                    Text { textFormat: Text.PlainText; visible: text !== ""; text: checkCard.head.source; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12); height: 22; verticalAlignment: Text.AlignVCenter }
                                 }
-                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: checkCard.badge.note; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
+                                Text { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: checkCard.head.note; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
                                 Text { textFormat: Text.PlainText;
                                     readonly property string line: Logic.failedLine(detail.verdict, detail.u)
                                     visible: line !== ""
@@ -1821,8 +1937,11 @@ Item {
                                     color: detail.verdict && detail.verdict.status === "mismatch" ? root.alarm : root.ink
                                     font.family: root.sans; font.pixelSize: root.px(13); font.weight: Font.DemiBold
                                 }
-                                Text { textFormat: Text.PlainText; visible: !detail.verdict; Layout.fillWidth: true; wrapMode: Text.Wrap
-                                       text: "This entry names no LNS name, so no check can pass: it shows as Listed."; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
+                                Text { textFormat: Text.PlainText;
+                                       readonly property string noNameText: Logic.noLnsNameNote(detail.u, detail.verdict, detail.descState, root.claimBusy)
+                                       visible: noNameText !== ""
+                                       Layout.fillWidth: true; wrapMode: Text.Wrap
+                                       text: noNameText; color: root.dim; font.family: root.sans; font.pixelSize: root.px(13) }
                                 Repeater {
                                     model: Logic.legRows(detail.verdict, detail.u)
                                     GridLayout {
@@ -1884,7 +2003,7 @@ Item {
                                     ColumnLayout {
                                         id: progAppItem
                                         required property var modelData
-                                        readonly property var badge: Logic.appListingBadge(modelData)
+                                        readonly property var badge: Logic.appListingBadge(modelData, root.pendingState)
                                         Layout.fillWidth: true
                                         spacing: 4
                                         Flow {
@@ -1928,9 +2047,10 @@ Item {
                             Row2 { required property var modelData; key: modelData.key; value: modelData.value }
                         }
                         Text { textFormat: Text.PlainText;
-                            visible: detail.isApp && !(detail.u && detail.u.descriptor)
+                            readonly property string note: Logic.descriptorNote(detail.u, detail.isApp, detail.descStatus)
+                            visible: note !== ""
                             Layout.fillWidth: true; wrapMode: Text.Wrap
-                            text: "Its descriptor (title, release files, platforms) could not be read from Logos Storage here: these are the entry's own fields."
+                            text: note
                             color: root.dim; font.family: root.sans; font.pixelSize: root.px(12)
                         }
 
@@ -1973,35 +2093,36 @@ Item {
                         Row2 {
                             visible: detail.hasProgram
                             key: "Code"
-                            value: root.resolved && root.resolved.header ? (root.resolved.header.immutable ? "immutable" : "upgradeable by its header key") + ", image " + root.resolved.header.image_id.slice(0, 16) + "…" : "no program deployed"
+                            value: Logic.codeRowText(root.resolved, root.resolvedState, root.resolvedError)
+                            tone: root.resolvedState === "ready" ? root.ink : root.dim
                             monospace: false
                         }
                         Row2 {
                             visible: detail.hasProgram
                             key: "Verified here"
-                            value: root.label ? (root.label.verified ? "yes: this machine rebuilt the running code from its source" : "no (run `lezreg verify " + Logic.shortId(detail.e ? detail.e.program : "") + " --mark`)") : "…"
-                            tone: root.label && root.label.verified ? root.good : root.dim
+                            value: Logic.verifiedHereText(root.label, root.labelState, root.labelError, detail.e ? detail.e.program : detail.u ? detail.u.program : "")
+                            tone: root.labelState === "ready" && root.label && root.label.verified ? root.good : root.dim
                         }
                         Row2 {
                             key: "Community"
                             visible: detail.hasProgram && detail.kind === "deployer"
-                            value: root.community.length ? root.community.length + " community entr" + (root.community.length === 1 ? "y" : "ies") + " for this program" : "none"
+                            value: Logic.communityRowText(root.community, root.communityState, root.communityError)
                             tone: root.dim
                         }
 
                         // The IDL, or why it can't be shown.
                         Rectangle {
-                            visible: detail.hasProgram
+                            visible: detail.hasProgram && s.text !== ""
                             Layout.fillWidth: true
                             implicitHeight: idlCol.implicitHeight + 16
                             radius: 6; color: root.slate; border.color: root.line
-                            readonly property var s: Logic.idlSummary(root.idl)
+                            readonly property var s: Logic.idlBoxSummary(root.idl, root.idlState, root.idlError)
                             ColumnLayout {
                                 id: idlCol
                                 anchors.fill: parent; anchors.margins: 8; spacing: 4
                                 Text { textFormat: Text.PlainText;
                                     Layout.fillWidth: true
-                                    text: root.idl ? parent.parent.s.text : "Fetching the IDL from Logos Storage…"
+                                    text: parent.parent.s.text
                                     color: parent.parent.s.ok ? root.ink : root.dim
                                     wrapMode: Text.Wrap; font.family: root.sans; font.pixelSize: root.px(13)
                                 }
@@ -2087,7 +2208,9 @@ Item {
                             Layout.topMargin: 8
                             Text { textFormat: Text.PlainText; text: "As other apps show it:"; color: root.dim; font.family: root.sans; font.pixelSize: root.px(12) }
                             RegistryLabel {
-                                bridge: root.bridgeReady ? labelBridge : null
+                                bridge: null
+                                preset: root.label
+                                presetPending: root.labelBusy
                                 programId: detail.e ? detail.e.program : ""
                                 pixelSize: root.px(13)
                                 fontFamily: root.sans
