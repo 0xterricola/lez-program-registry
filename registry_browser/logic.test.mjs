@@ -2636,5 +2636,23 @@ check("fix 1: RegistryBrowserBackend::requestInstall refuses empty repositoryUrl
   ], [true, true, true, true, true, true, true, true, true, true, true]);
 }
 
+// ── 0.4.7: a Copy link button beside every button that opens a web page ──
+{
+  // Basecamp's app sandbox refuses Qt.openUrlExternally, so each openLink action needs a copy
+  // of the same address next to it, and the refusal notice says the link is on the clipboard.
+  const openActs = mainQmlSrc.match(/Action \{[^{}]*root\.openLink\([^)]*\)[^{}]*\}/g) || [];
+  const missing = openActs.filter((a) => {
+    const url = (a.match(/root\.openLink\(([^,]+),/) || [])[1];
+    const after = mainQmlSrc.slice(mainQmlSrc.indexOf(a) + a.length, mainQmlSrc.indexOf(a) + a.length + 400);
+    return !(url && /Action \{[^{}]*label: "Copy[^"]*link"/.test(after) && after.includes("root.copyText(" + url));
+  });
+  check("0.4.7: every Open-a-web-page action has a Copy link action for the same address right after it", [
+    openActs.length >= 7,
+    missing.map((a) => a.replace(/\s+/g, " ").slice(0, 80)),
+    mainQmlSrc.includes('"Copy its address"'),
+    mainQmlSrc.includes("Basecamp doesn't let apps open web pages, so the link is copied: paste it into your browser. "),
+  ], [true, [], false, true]);
+}
+
 console.log(failures ? `${failures} FAILED` : "all ok");
 process.exit(failures ? 1 : 0);

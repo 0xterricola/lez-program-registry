@@ -2,7 +2,7 @@
   "name": "registry_browser",
   "display_name": "Program Registry",
   "author": "lns:nameswallet",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "type": "ui_qml",
   "interface": "universal",
   "category": "developer",

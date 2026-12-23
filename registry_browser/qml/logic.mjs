@@ -1813,7 +1813,7 @@ export function programAppListings(u, allItems) {
 /** This app's own module name, LNS publisher, and version (kept equal to registry_browser/metadata.json). */
 export const SELF_MODULE = "registry_browser";
 export const SELF_PUBLISHER = "nameswallet";
-export const APP_VERSION = "0.4.6";
+export const APP_VERSION = "0.4.7";
 
 /** Whether a verified install target is this running app itself (must match module, bound verified
  *  status, no mismatch, and this app's own LNS publisher). */

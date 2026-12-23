@@ -912,7 +912,7 @@ Item {
         // Basecamp's app sandbox can refuse to open web pages: then the address is copied instead.
         if (!opened) {
             clipboard.text = u; clipboard.selectAll(); clipboard.copy()
-            say("Basecamp didn't open the page, so its address is copied: paste it into your browser. " + Logic.clean(u), where)
+            say("Basecamp doesn't let apps open web pages, so the link is copied: paste it into your browser. " + Logic.clean(u), where)
         }
     }
     TextEdit { id: clipboard; visible: false }
@@ -1125,7 +1125,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
                 Action { label: "Open"; onPressed: root.openLink(linkRow.url, linkRow.copyAt) }
-                Action { label: "Copy"; onPressed: root.copyText(linkRow.url, linkRow.copyAt) }
+                Action { label: "Copy link"; onPressed: root.copyText(linkRow.url, linkRow.copyAt) }
             }
             NoticeText { at: linkRow.copyAt }
         }
@@ -1766,7 +1766,7 @@ Item {
                                         }
                                         Action {
                                             visible: !!(root.installResult && root.installResult.showReleasePage && detail.install && detail.install.releasePage)
-                                            label: "Copy release page"
+                                            label: "Copy link"
                                             onPressed: root.copyText(detail.install.releasePage, "detail-install")
                                         }
                                         Action {
@@ -1839,7 +1839,7 @@ Item {
                                         }
                                         Action {
                                             visible: !!(detail.install && detail.install.releasePage)
-                                            label: "Copy release page"
+                                            label: "Copy link"
                                             onPressed: root.copyText(detail.install.releasePage, "detail-install")
                                         }
                                         Action {
@@ -1869,7 +1869,7 @@ Item {
                                             onPressed: root.openLink(detail.install.releasePage, "detail-install")
                                         }
                                         Action {
-                                            label: "Copy release page"
+                                            label: "Copy link"
                                             onPressed: root.copyText(detail.install.releasePage, "detail-install")
                                         }
                                     }
@@ -1903,7 +1903,7 @@ Item {
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Action { label: "Open the claim form"; strong: true; onPressed: root.openLink(Logic.CLAIM_ISSUE_URL, "detail-trust") }
-                                    Action { label: "Copy its address"; onPressed: root.copyText(Logic.CLAIM_ISSUE_URL, "detail-trust") }
+                                    Action { label: "Copy link"; onPressed: root.copyText(Logic.CLAIM_ISSUE_URL, "detail-trust") }
                                 }
                                 NoticeText { at: "detail-trust" }
                             }
@@ -2270,7 +2270,9 @@ Item {
                                 Layout.fillWidth: true
                                 spacing: 8
                                 Action { label: "How to install lezreg"; onPressed: root.openLink(Logic.INSTALL_URL, "add-account") }
+                                Action { label: "Copy install link"; onPressed: root.copyText(Logic.INSTALL_URL, "add-account") }
                                 Action { label: "Wallet commands"; onPressed: root.openLink(Logic.WALLET_URL, "add-account") }
+                                Action { label: "Copy commands link"; onPressed: root.copyText(Logic.WALLET_URL, "add-account") }
                             }
                             NoticeText { at: "add-account" }
                         }
